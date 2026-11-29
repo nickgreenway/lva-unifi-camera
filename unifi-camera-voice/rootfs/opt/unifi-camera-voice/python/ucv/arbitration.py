@@ -282,6 +282,14 @@ class Arbiter:
         self._expire_floors(group, now)
         return self._is_busy(group, now)
 
+    def holders(self, camera: str, now: float) -> List[str]:
+        """The cameras in this camera's group that currently hold the floor."""
+        group = self._group_of(camera)
+        if group is None:
+            return []
+        self._expire_floors(group, now)
+        return list(group.floors)
+
     def is_present(self, camera: str, now: float) -> bool:
         seen = self._person_seen.get(camera)
         return seen is not None and 0.0 <= (now - seen) <= self.settings.presence_hold_s

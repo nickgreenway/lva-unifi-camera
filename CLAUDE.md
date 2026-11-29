@@ -22,7 +22,7 @@ arbitration. Read it before touching that work, and keep it current.
 | Path | Purpose |
 |---|---|
 | `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, the `ucv` Python package), `translations/`, `DOCS.md`, `CHANGELOG.md` |
-| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `scoring.py` and `arbitration.py` are pure (no I/O, time passed in) so they can be tested without Docker |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in). All testable without Docker |
 | `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path` |
 | `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
 | `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
@@ -52,10 +52,20 @@ CI (`.github/workflows/lint.yaml`) runs the version check and
 `frenck/action-addon-linter` and the unit tests on pushes and pull requests
 to `main`.
 
-The smoke test uses unreachable endpoints. It proves the three processes
-start, that the configured password never appears in the log, and that the
-ESPHome device name is identical after a restart. It does not prove audio
-works; that needs `--run` with a real camera.
+The smoke test uses unreachable endpoints. It starts the add-on with one
+camera, then switches the same data directory to two cameras. It proves the
+processes start, that neither the password nor an RTSP URL appears in the log,
+that every ESPHome device name is identical after a restart, that the first
+camera inherits the single-camera identity, and that each assistant is reading
+its own virtual microphone. It does not prove audio works; that needs `--run`
+with real cameras.
+
+How the add-on starts: `run-addon.sh` runs `python -m ucv.prepare`, which
+validates `/data/options.json` and writes `/run/ucv/config.json` (cameras,
+identities, RTSP URLs; mode 0600) and `/data/ufp.json`. The microphone bridge,
+one LVA process per camera, and the speaker bridge all read that file. With
+`cameras` empty everything keeps its historical name (`camera_mic`, `lva_out`,
+port 6053) and unprefixed log lines.
 
 ## Rules that are easy to break
 

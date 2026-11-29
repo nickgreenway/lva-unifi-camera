@@ -22,8 +22,9 @@ arbitration. Read it before touching that work, and keep it current.
 | Path | Purpose |
 |---|---|
 | `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, the `ucv` Python package), `translations/`, `DOCS.md`, `CHANGELOG.md` |
-| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in). All testable without Docker |
-| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path` |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in), `arbiter.py` (the socket service around the core), `lva_hook.py` (runs inside each LVA process). All unit-testable without Docker |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/sitecustomize.py` | Arms `lva_hook` in LVA processes that have `UCV_CAMERA_ID` set |
+| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path`. `tests/container/arbitration_probe.py` is not a pytest file: `test-addon.sh` runs it inside the image against the real LVA |
 | `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
 | `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
 | `test-addon.sh` | Builds the add-on image and smoke-tests it |
@@ -57,8 +58,9 @@ camera, then adds a second camera to the same data directory. It proves the
 processes start, that neither the password nor an RTSP URL appears in the log,
 that every ESPHome device name is identical after a restart, that camera 1
 keeps its identity when camera 2 is added, and that each assistant is reading
-its own virtual microphone. It does not prove audio works; that needs `--run`
-with real cameras.
+its own virtual microphone. It then checks both assistants loaded the hook and
+connected to the arbitration service, and runs the arbitration probe. It does
+not prove audio works; that needs `--run` with real cameras.
 
 How the add-on starts: `run-addon.sh` runs `python -m ucv.prepare`, which
 validates `/data/options.json` and writes `/run/ucv/config.json` (cameras,
@@ -90,12 +92,15 @@ unprefixed log lines. Every schema key needs a label and description in
   identity (the persisted MAC in `/data/lva/device-mac`), PulseAudio names
   and ports 6053/6055 are a compatibility surface for installed users.
 - **LVA is a pinned dependency, not our code.** Prefer its own options and
-  environment variables. Where it has to be patched at runtime (the planned
-  wake-word hook), the patch lives under
-  `rootfs/opt/unifi-camera-voice/python/`, checks that what it wraps exists,
-  and falls back to stock behaviour if not. Re-run `./test-addon.sh` and
-  re-verify any patch whenever the pinned version in the `Dockerfile`
-  changes; the smoke test matches LVA log lines.
+  environment variables. The one runtime patch is `ucv/lva_hook.py`, which
+  wraps four methods of LVA's satellite class. It must keep two properties:
+  it checks that what it wraps exists and otherwise leaves LVA untouched, and
+  every wrapper falls back to the original method (the assistant wakes as
+  stock LVA) if the hook, the arbitration service or the socket fails. Never
+  import LVA modules at interpreter start; the hook installs on import.
+  Whenever the pinned version in the `Dockerfile` changes, re-read the
+  wrapped methods in the new LVA source and run `./test-addon.sh`, whose
+  probe drives the real `wakeup` through the hook.
 - **Pin versions in the add-on `Dockerfile`** (LVA, Node, `unifi-protect`).
 
 ## Conventions

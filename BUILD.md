@@ -307,6 +307,7 @@ touches:
 | `VoiceSatelliteProtocol.handle_voice_event` | Wrapped, read-only. Any pipeline event from HA counts as progress for the listening watchdog. |
 | `MicroWakeWord._probabilities`, `.probability_cutoff` | Read at detection time for the confidence value. |
 | `_is_streaming_audio`, `_continue_conversation`, `_tts_finished()`, `send_messages()`, `VoiceAssistantRequest`, `VoiceAssistantAudio` | Used only to flush pre-roll on a grant and to reset a stuck pipeline. |
+| `MpvMediaPlayer.play`, `LibMpvPlayer.play` (and its `_mpv` handle) | Wrapped by `ucv/media.py`: files after the first in a list are fetched ahead and played from local copies; mpv's youtube-dl retry is switched off. |
 
 At install the hook checks that the methods exist. If not, or if the arbiter
 cannot be reached, or if it does not answer within `window_ms + 500 ms`, the
@@ -546,6 +547,29 @@ Arbitration on the same two cameras (build 0.1.7), five wake-ups:
   RTSP delays. If so, a long command is overlapped by the chime about 2 s in.
   To check: compare a run with the chime silenced.
 
+Announcements made of two files (build 0.1.8):
+
+- `assist_satellite.start_conversation` sent a chime URL and a spoken-message
+  URL. The chime played; the message failed with "[ytdl_hook] youtube-dl
+  failed: not found or not enough permissions"; the assistant then opened the
+  microphone on silence.
+- Reproduced in the image against the pinned LVA player. Two plain files, a
+  slow chunked stream and a tokenised URL all play in sequence, so LVA's
+  sequencing is sound. That exact message appears only when the second URL is
+  a well-formed `http(s)` address and the server answers with an error status
+  or an empty body: mpv then retries through youtube-dl, which is not
+  installed, and that message overwrites the real one. A relative path or a
+  `media-source://` id produces different errors.
+- So the message URL was valid and Home Assistant refused or emptied the
+  request. The one difference from a chime-less announcement, which works, is
+  timing: LVA asks for the second file only after the first has played, about
+  2.5 s later. Why Home Assistant fails the later request is not established.
+- Fix (`ucv/media.py`): when a list of files arrives, fetch the later ones
+  immediately in the background and give the player local copies; log the
+  exact URLs and the HTTP result; fall back to the URL if a fetch fails or is
+  late; switch off mpv's youtube-dl retry so real errors are visible. If Home
+  Assistant refuses even the immediate request, the log now says so plainly.
+
 ### 3.8 File layout
 
 ```text
@@ -558,10 +582,12 @@ unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/
   ucv/arbitration.py      state machine with injected clock         (pure, tested)
   ucv/arbiter.py          asyncio Unix-socket daemon around the core
   ucv/lva_hook.py         the LVA wrapper described in 3.5
+  ucv/media.py            fetch-ahead for multi-file announcements  (tested)
 tests/
   test_config.py  test_identity.py  test_scoring.py  test_arbitration.py
   test_arbiter_service.py  test_lva_hook.py
   container/arbitration_probe.py   run inside the image by ./test-addon.sh
+  container/playlist_probe.py      likewise: two-file announcement on the real player
 ```
 
 Pure modules use the standard library only, so the tests run on any machine

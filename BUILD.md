@@ -1,12 +1,11 @@
 # BUILD: multiple cameras with "closest camera answers" arbitration
 
-Status: **steps 1 to 4 of the plan are implemented: several cameras run as
-separate satellites and wake-word arbitration is wired in, with a listening
-watchdog and per-camera playback logging. Covered by unit tests and by a
-Docker test that drives the pinned LVA's real wake-up code through the hook.
-Two AI 360s run on the fork as separate satellites; arbitration itself has not
-yet been exercised on real cameras. Presence tie-break (step 5) is not
-connected.**
+Status: **steps 1 to 5 of the plan are implemented. Arbitration has been run
+on two real AI 360s: five of five wake-ups produced exactly one pipeline run,
+each on the correct camera. Still unconfirmed on real hardware: the
+conversation rule (not conclusively exercised), the listening watchdog, and
+the person-detection tie-break, which is unit-tested but has never talked to a
+real Protect controller.**
 
 Goal: one instance of this project runs N UniFi Protect cameras. Each camera is
 its own Assist satellite in Home Assistant. When several cameras hear the same
@@ -219,7 +218,7 @@ camera_2_gain_offset_db: 0.0          # per slot; calibration for the energy ter
 arbitration_enabled: true             # default: true when 2+ cameras share a group
 arbitration_window_ms: 250            # wait after the first detection
 arbitration_tie_margin_db: 3.0        # scores closer than this are a tie
-arbitration_confidence_weight_db: 6.0 # how much full confidence is worth, in dB
+arbitration_confidence_weight_db: 2.0 # how much full confidence is worth, in dB
 arbitration_energy_window_ms: 1000    # audio before the detection used for RMS
 arbitration_echo_tail_ms: 3000        # keep the group quiet this long after a reply
 arbitration_presence: protect         # tie-break source: protect | none
@@ -348,9 +347,11 @@ score_db  = rms_dbfs + gain_offset_db + confidence_weight_db * conf_norm
 - `rms_dbfs`: RMS of the `energy_window_ms` of audio ending at the detection,
   in dB relative to full scale.
 - `gain_offset_db`: per-camera calibration.
-- Confidence is rescaled from the cutoff upward because raw values sit in a
-  3 percent band. With the default weight, the most confident detection is
-  worth 6 dB over a barely-over-threshold one.
+- Confidence is rescaled from the cutoff upward, so it means the same at any
+  sensitivity setting. Its default weight is 2 dB, deliberately below the tie
+  margin: on real cameras confidence did not track distance (section 3.8), so
+  it may nudge a near-tie but can never outvote a clear difference in level.
+  The original default was 6 dB.
 - Everything is in dB, so `tie_margin_db` and the calibration offset have an
   obvious meaning and decisions are easy to read in logs.
 - LVA's "Mic Auto Gain" must stay at 0 on arbitrated cameras (it would level
@@ -418,10 +419,29 @@ nothing audible and are immediately listening again.
 
 #### Pre-roll
 
-The request leaves up to `window_ms` after the wake word, and the user may
-already be speaking. The hook holds the audio captured since the detection
-and sends it first when granted, so the command is not clipped. Losers
-discard theirs.
+Two gaps sit between the end of the wake word and the first audio stock LVA
+would send, and a command spoken straight after the wake word falls into them:
+
+1. **Detector lag.** microWakeWord averages its last 5 outputs, 30 ms apart,
+   so it cannot fire until at least 150 ms after the wake word; in practice a
+   little more. Stock LVA sends nothing from before the detection.
+2. **Decision time.** Usually the 22 to 108 ms it takes the other camera to
+   report; at most the window.
+
+The hook keeps a rolling 1.5 s of audio per camera. On a wake-up it sends
+`preroll_ms` (default 400) of audio from before the detection, then whatever
+arrived while deciding, then the live stream, in that order. Losers send
+nothing. This applies whenever the hook is loaded, including when arbitration
+is off or has failed open. Each run logs the detection time, the estimated end
+of the wake word (detection minus the detector's minimum lag), the stream
+start, and the milliseconds of earlier audio sent.
+
+The 400 ms default is a compromise: it may include the tail of the wake word,
+which a speech-to-text engine normally drops or an LLM agent ignores, in
+exchange for not losing the first word.
+
+Neither the echo guard nor the floor ever gates audio. They only decide
+whether a wake word may start a run.
 
 #### Compatibility with HA's `duplicate_wake_up_detected`
 
@@ -493,6 +513,39 @@ fork before arbitration was wired in:
 - A stalled speech-to-text call left a satellite listening for over six
   minutes. Hence the watchdog.
 
+Arbitration on the same two cameras (build 0.1.7), five wake-ups:
+
+- Five of five produced exactly one pipeline run, on the correct camera.
+- The two streams delivered the same wake word 22 to 108 ms apart. The 250 ms
+  window has headroom. It has been left at 250 ms: a window closes as soon as
+  every connected camera has reported, so when both cameras hear the wake word
+  the wait is already just that 22 to 108 ms. The full window is only paid
+  when a single camera hears it, and shortening it buys about 100 ms there at
+  the cost of occasionally deciding before the slower stream arrives.
+- Level is the right signal, and the cameras do not flatten it: near and far
+  differed by about 19 dB (-22.0 against -40.8 dBFS). Directly under each
+  camera, levels were similar (-17 to -21 dBFS), so no per-camera offset is
+  needed.
+- Detector confidence did not track distance. In one case the far camera
+  reported 0.92 and the near one 0.83. The confidence weight default was
+  lowered from 6 dB to 2 dB as a result.
+- Standing midway, the cameras were 2.1 dB and 3.8 dB apart. One fell inside
+  the 3 dB tie margin, which is the case the person-detection tie-break is
+  for.
+- The conversation rule was not conclusively exercised and needs a deliberate
+  retest. A follow-up turn without a wake word did work: the answering camera
+  handled "No" in the same conversation and the other stayed quiet.
+- The first word after the wake word was clipped: "Hey Jarvis, turn on the TV"
+  reached speech-to-text as "on the TV". Cause: the detector-lag gap described
+  under Pre-roll, which the first implementation did not cover (it only kept
+  audio from the detection onward). Fixed by the rolling pre-roll.
+- HA reported voice activity starting 1.8 to 2.0 s into the stream on every
+  run. Not yet explained with certainty. The regularity suggests a fixed
+  system delay rather than the speaker's timing; the likeliest candidate is
+  the wake chime coming back through the microphone after the talkback and
+  RTSP delays. If so, a long command is overlapped by the chime about 2 s in.
+  To check: compare a run with the chime silenced.
+
 ### 3.8 File layout
 
 ```text
@@ -531,26 +584,24 @@ Decided in review:
 | 7 | How are cameras entered? | Plain fields per camera on the Configuration tab. No YAML. |
 | 8 | What if a camera is already in a conversation? | It keeps it. Every other camera in the group ignores the wake word until it is idle, including follow-up turns. |
 | 9 | Stuck in "listening"? | Reset after `listening_timeout_s` (default 15 s) without pipeline progress. |
+| 10 | How much should confidence count? | Little: 2 dB by default, below the tie margin. Level decides. |
+| 11 | First word after the wake word lost? | Send 400 ms of audio from before the detection ahead of the stream (`preroll_ms`). |
 
-Still open, to be answered by measurement in step 0, not by opinion:
+Answered or still open, by measurement:
 
 7. **Does the AI 360 work at all with this stack?** Answered: yes. One AI 360
    was run on the unmodified upstream add-on (single camera, low-resolution
    RTSP stream) and wake word, pipeline and spoken reply through the camera
    all work well. Still to record: the two latencies, and the same check on
    the LVA 1.1.18 image this branch uses.
-8. **Does the camera apply automatic gain control to the microphone?** If
-   RMS at 1 m and at 5 m differ by only a few dB, energy cannot rank the
-   cameras and the score needs another cue (for example the ratio of direct
-   to reverberant energy, or energy relative to that camera's own noise
-   floor).
-9. **How far apart do the two streams deliver the same utterance?** If the
-   skew regularly exceeds 250 ms, the window default must rise, or each
-   camera needs a `latency_offset_ms`, or both. The arbiter will log
-   inter-arrival times so this stays visible after launch.
-10. **Background noise.** A kitchen camera under an extractor fan has high
-    RMS without anyone being near it. If measurements show this matters, the
-    energy term becomes "above the camera's rolling noise floor".
+8. **Does the camera apply automatic gain control to the microphone?**
+   Answered: not in a way that matters. Near and far differed by about 19 dB.
+9. **How far apart do the two streams deliver the same utterance?** Answered
+   for this pair: 22 to 108 ms, well inside the 250 ms window. The arbiter
+   logs the gap on every decision, so it stays visible.
+10. **Background noise.** Still open. A kitchen camera under an extractor fan
+    has high RMS without anyone being near it. If the decision log shows this
+    matters, the energy term becomes "above the camera's rolling noise floor".
 
 Smaller points I intend to settle as written unless you object:
 
@@ -573,7 +624,7 @@ behaviour intact until the feature is switched on by configuration.
 | 2 | **Config normalisation.** `ucv/config.py` and `ucv/identity.py` with tests; `config.yaml` schema, field labels and example for the per-camera fields and the `arbitration_*` options. **Done.** | `python3 -m pytest tests/`, existing smoke test. |
 | 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions. Cameras now work as independent satellites with HA's first-come behaviour. **Done.** | `./test-addon.sh`: one camera, then a second camera added to the same install. Distinct device names, camera 1 keeps its identity, both stable across restart, each microphone has a reader, no password or RTSP URL in the log. |
 | 4 | **Arbiter service and LVA hook.** Deferred wake, score, state reporting, pre-roll, fail-open, decision log, listening watchdog, playback log. **Done.** | Unit tests for the hook and the service; `./test-addon.sh` checks both real assistants load the hook and connect, then runs the arbitration probe against the pinned LVA. Still needed: a run on real cameras. |
-| 5 | **Presence tie-break** from Protect events. | Unit tests for the tie rules; decision log on hardware. |
+| 5 | **Presence tie-break** from Protect events. The speaker bridge watches `client.events()` on its own connection, reports person sightings to the arbiter and repeats them while Protect says the detection is in progress. **Done, not yet run against a real controller.** | `node --test tests/js/`; unit tests for the tie rules; the decision log shows `sees a person` and `tie broken by presence`. |
 | 6 | **Follow-up delay.** Echo tail and pre-roll landed with step 4. Remaining: expose `continue_conversation_delay` if follow-up turns pick up the tail of the reply. | A follow-up question round trip on real cameras. |
 | 7 | **Docs and release.** README, DOCS.md, calibration guide (stand between the cameras, read the decision log, set `gain_offset_db`), CHANGELOG, version `0.2.0`. | Add-on linter and version check. |
 | 8 | **Optional.** Upstream pull request built from steps 1 to 7; extension-point proposal to OHF-Voice; standalone runner for the all-in-one image if anyone needs it. | |

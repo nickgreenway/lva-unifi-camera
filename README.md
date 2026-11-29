@@ -66,7 +66,7 @@ optional configuration options** is switched on. No YAML is involved.
   follow-up, the other cameras ignore the wake word.
 - A near-tie goes to the camera on which UniFi Protect is detecting a person.
 - A command spoken straight after the wake word keeps its first word: the
-  answering camera sends the audio from just before the detection first.
+  answering camera first sends the audio from the moment the wake word ended.
 - A camera stuck in "listening" with no progress from Home Assistant is reset
   after 15 seconds.
 - Every decision, every playback and its camera are written to the add-on

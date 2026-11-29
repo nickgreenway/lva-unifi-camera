@@ -429,17 +429,22 @@ would send, and a command spoken straight after the wake word falls into them:
 2. **Decision time.** Usually the 22 to 108 ms it takes the other camera to
    report; at most the window.
 
-The hook keeps a rolling 1.5 s of audio per camera. On a wake-up it sends
-`preroll_ms` (default 400) of audio from before the detection, then whatever
-arrived while deciding, then the live stream, in that order. Losers send
-nothing. This applies whenever the hook is loaded, including when arbitration
-is off or has failed open. Each run logs the detection time, the estimated end
-of the wake word (detection minus the detector's minimum lag), the stream
-start, and the milliseconds of earlier audio sent.
+The hook keeps a rolling 1.5 s of audio per camera. On a wake-up it sends the
+audio from the estimated end of the wake word (the detection time minus the
+detector's minimum lag, 150 ms for the bundled models), then whatever arrived
+while deciding, then the live stream, in that order. Losers send nothing. This
+applies whenever the hook is loaded, including when arbitration is off or has
+failed open. Each run logs the detection time, the estimated end of the wake
+word, the stream start, how far after the wake word's end the pre-roll starts,
+and the milliseconds sent.
 
-The 400 ms default is a compromise: it may include the tail of the wake word,
-which a speech-to-text engine normally drops or an LLM agent ignores, in
-exchange for not losing the first word.
+Nothing from before the wake word's end is ever sent. The first version sent a
+fixed 400 ms from before the detection, which reached about 300 ms back into
+the wake word. Home Assistant's voice-activity detection took that tail for
+the start of the request, read the speaker's natural pause as its end, and
+passed only "...vis" to speech-to-text, which failed. `preroll_ms` is now only
+an upper limit. A wake-word engine that does not expose its timing gets no
+audio from before the detection.
 
 Neither the echo guard nor the floor ever gates audio. They only decide
 whether a wake word may start a run.
@@ -611,7 +616,7 @@ Decided in review:
 | 8 | What if a camera is already in a conversation? | It keeps it. Every other camera in the group ignores the wake word until it is idle, including follow-up turns. |
 | 9 | Stuck in "listening"? | Reset after `listening_timeout_s` (default 15 s) without pipeline progress. |
 | 10 | How much should confidence count? | Little: 2 dB by default, below the tie margin. Level decides. |
-| 11 | First word after the wake word lost? | Send 400 ms of audio from before the detection ahead of the stream (`preroll_ms`). |
+| 11 | First word after the wake word lost? | Send the audio from the wake word's estimated end onward ahead of the stream, and nothing earlier. `preroll_ms` caps it. |
 
 Answered or still open, by measurement:
 

@@ -107,9 +107,12 @@ coming out of one camera's speaker cannot wake another.
 
 **The first word is not lost.** The wake word is only recognised a moment
 after you finish saying it, so a command spoken straight after it ("Hey
-Jarvis, turn on the TV") used to lose its first word. Each camera now keeps
-the last second and a half of audio, and the camera that answers sends the
-400 ms from before the detection first, followed by everything since.
+Jarvis, turn on the TV") used to lose its first word. Each camera keeps the
+last second and a half of audio, and the camera that answers first sends the
+audio from the moment the wake word ended, about 150 ms before it was
+detected. It never sends any of the wake word itself: Home Assistant would
+take that for the start of your request and stop listening at the pause that
+follows.
 
 **A stuck listener is reset.** If a camera sits in "listening" for 15 seconds
 with no progress from Home Assistant (for example a stalled speech-to-text
@@ -164,12 +167,12 @@ The word in brackets is what the other camera was doing: `listening`
 Each run on the camera that answered:
 
 ```text
-[camera_2] ... Run on camera_2 (Kitchen): wake word ended about 17:02:27.412, detected 17:02:27.562, stream started 17:02:27.640, sent 512 ms of earlier audio first (448 ms from before the detection, 64 ms while deciding).
+[camera_2] ... Run on camera_2 (Kitchen): wake word ended about 17:29:11.674, detected 17:29:11.824, stream started 17:29:11.887, pre-roll starts 0 ms after wake word end, sent 214 ms of earlier audio first (150 ms from before the detection, 64 ms while deciding).
 ```
 
 "Ended about" is an estimate: the detection time minus the shortest time the
-detector needs. Earlier audio is sent in whole 64 ms blocks, so the figure is
-a little above the setting.
+detector needs. "Pre-roll starts 0 ms after wake word end" confirms that
+nothing from before that moment was sent.
 
 Each assistant also logs what it plays, and the speaker bridge logs when
 sound actually reaches a camera:
@@ -246,11 +249,13 @@ All of these are under **Show unused optional configuration options**.
 - **A camera wakes on another camera's reply.** Raise **Closest camera: quiet
   time after a reply (ms)**, or lower the satellites' speaker volume.
 - **Long requests are cut off.** Raise **Reset a stuck listener after (s)**.
-- **The first word of a command is still missing.** Raise **Audio to send
-  from before the wake word was detected (ms)**, for example to `600`. Check
-  the `Run on` line to see how much was sent.
-- **The end of the wake word ("...vis") appears in the recognised text.**
-  Lower the same setting, for example to `250`.
+- **The first word of a command is still missing.** Check the `Run on` line.
+  The add-on sends everything from the estimated end of the wake word. If a
+  word is still lost, the estimate is too late for your wake word; report the
+  line and what was recognised.
+- **Home Assistant stops listening too early after the wake word.** Set
+  **Most audio to send from before the wake word was detected (ms)** to `0`
+  to send nothing from before the detection.
 
 ### Advanced options
 

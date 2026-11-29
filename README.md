@@ -9,6 +9,14 @@ This project is based on
 which provides the Linux Voice Assistant runtime used to expose the camera as a
 Home Assistant Assist satellite.
 
+> **This is a fork in development.** It is
+> [BrandtWoolf/lva-unifi-camera](https://github.com/BrandtWoolf/lva-unifi-camera)
+> plus support for several cameras in the Home Assistant app, on the
+> `multi-camera-arbitration` branch. Several cameras run today as separate
+> satellites. Having only the closest camera answer is designed in
+> [BUILD.md](BUILD.md) and not finished. For a stable single-camera setup, use
+> the original project.
+
 ## Home Assistant OS add-on
 
 The repository can be installed directly as a custom Home Assistant app
@@ -16,8 +24,11 @@ The repository can be installed directly as a custom Home Assistant app
 
 1. In Home Assistant, go to **Settings > Apps > App store**.
 2. Open the repository menu, add
-   `https://github.com/BrandtWoolf/lva-unifi-camera`, and refresh the store.
-3. Install **UniFi Camera Voice Assistant**.
+   `https://github.com/nickgreenway/lva-unifi-camera#multi-camera-arbitration`,
+   and refresh the store. It is listed as
+   **UniFi Camera Voice Assistant (multi-camera fork)**.
+3. Install **UniFi Camera Voice Assistant (multi-camera)**. If the original
+   app is also installed, stop it first: both use port `6053`.
 4. Complete every required field on the **Configuration** tab.
 5. Start the app and review its log.
 6. Create a Home Assistant voice assistant, then add the ESPHome integration

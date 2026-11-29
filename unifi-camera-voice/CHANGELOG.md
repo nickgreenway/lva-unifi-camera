@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Document multi-camera setup on the Documentation tab.
+
 ## 0.1.4
 
 Test build from the multi-camera fork. Not an upstream release.

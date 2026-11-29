@@ -53,19 +53,26 @@ CI (`.github/workflows/lint.yaml`) runs the version check and
 to `main`.
 
 The smoke test uses unreachable endpoints. It starts the add-on with one
-camera, then switches the same data directory to two cameras. It proves the
+camera, then adds a second camera to the same data directory. It proves the
 processes start, that neither the password nor an RTSP URL appears in the log,
-that every ESPHome device name is identical after a restart, that the first
-camera inherits the single-camera identity, and that each assistant is reading
+that every ESPHome device name is identical after a restart, that camera 1
+keeps its identity when camera 2 is added, and that each assistant is reading
 its own virtual microphone. It does not prove audio works; that needs `--run`
 with real cameras.
 
 How the add-on starts: `run-addon.sh` runs `python -m ucv.prepare`, which
 validates `/data/options.json` and writes `/run/ucv/config.json` (cameras,
 identities, RTSP URLs; mode 0600) and `/data/ufp.json`. The microphone bridge,
-one LVA process per camera, and the speaker bridge all read that file. With
-`cameras` empty everything keeps its historical name (`camera_mic`, `lva_out`,
-port 6053) and unprefixed log lines.
+one LVA process per camera, and the speaker bridge all read that file.
+
+Cameras are configured in numbered slots of plain fields (no nested options:
+Home Assistant renders lists and objects as YAML editors, which users should
+never need). Slot 1 is the original `rtsp_url` / `protect_camera` /
+`client_name`; slots 2 to 4 are `camera_N_*`. With only slot 1 in use
+everything keeps its historical name (`camera_mic`, `lva_out`, port 6053) and
+unprefixed log lines. Every schema key needs a label and description in
+`translations/en.yaml`; keys without a default in `options:` are hidden behind
+"show unused optional configuration options".
 
 ## Rules that are easy to break
 

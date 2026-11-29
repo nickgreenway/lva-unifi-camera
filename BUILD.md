@@ -1,7 +1,9 @@
 # BUILD: multiple cameras with "closest camera answers" arbitration
 
-Status: **design reviewed, decisions recorded in section 4. Steps 1 and 1b of
-the plan are implemented; the hardware check (step 0) is still outstanding.**
+Status: **steps 1 to 3 of the plan are implemented and covered by unit tests
+and the Docker smoke test. One AI 360 has been confirmed working on the
+upstream single-camera add-on. Arbitration itself (step 4 onward) is not wired
+in yet, and nothing multi-camera has run on real hardware.**
 
 Goal: one instance of this project runs N UniFi Protect cameras. Each camera is
 its own Assist satellite in Home Assistant. When several cameras hear the same
@@ -112,7 +114,13 @@ sees requests that satellites actually send.
 - CI (`.github/workflows/lint.yaml`): add-on linter, plus
   `scripts/check-addon-version.py`, which fails any change merged to `main`
   that does not raise `version` in `unifi-camera-voice/config.yaml`.
-- No unit tests, because there has been no logic to test.
+- No unit tests upstream, because there has been no logic to test. This
+  branch adds `tests/` (pytest).
+
+Found while testing: when a stream cannot be opened, ffmpeg prints the full
+RTSP URL into the log, although the README says the URL is never printed. The
+add-on's microphone bridge on this branch now redacts it and the smoke test
+checks for it. The standalone `audio-bridge/entrypoint.sh` still has the leak.
 
 ---
 
@@ -197,7 +205,6 @@ cameras:
     rtsp_url: "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp"
     protect_camera: "Camera Name 1" # exact Protect display name
     gain_offset_db: 0.0             # optional, calibration added to the energy term
-    esphome_port: 6053              # optional, defaults by position (see 3.4)
     group: downstairs               # optional, cameras only compete inside a group
   - id: kitchen
     name: Kitchen Camera
@@ -244,7 +251,7 @@ The schema change in `config.yaml` makes `rtsp_url`, `protect_camera` and
 | ffmpeg RTSP reader | N | Same command as today, one reconnect loop per camera. One camera dropping does not disturb the others. |
 | Arbiter | 0 or 1 | Only when arbitration is enabled. Python standard library only. |
 | LVA | N | Stock entrypoint, per-process environment (see 3.4). |
-| Speaker bridge | 1 | One `ProtectClient`, one independent reconnect loop per camera holding `parec -> ffmpeg -> talkback`, and one loop over `client.events()` for presence. |
+| Speaker bridge | 1 | One process, one independent loop per camera holding `Protect login -> parec -> ffmpeg -> talkback`, exactly the single-camera loop repeated. A camera that is offline or misnamed never interrupts another. Step 5 moves these onto one shared login together with the `client.events()` loop for presence. |
 
 Failure policy stays as it is: if a required process exits, the container
 exits and the supervisor restarts it. Per-camera network problems (RTSP down,
@@ -262,20 +269,21 @@ and that camera's port.
 
 | Property | Rule |
 |---|---|
-| MAC | Stable, per camera `id`, stored in `/data/lva/cameras/<id>/device-mac`. New ones are generated once as locally administered addresses (`02:xx:xx:xx:xx:xx`). |
+| MAC | Stable, per camera `id`, stored with the port in `/data/lva/cameras/<id>/identity.json`. New ones are generated once as locally administered addresses (`02:xx:xx:xx:xx:xx`). |
 | Device name | `lva-<mac>` (LVA's rule), therefore unique and stable. |
 | Friendly name | The camera's `name`. |
-| ESPHome port | `esphome_port`, default 6053, 6063, 6073, 6083 by position. `config.yaml` declares these four, so the first version supports up to four cameras. |
-| Peripheral API | Camera 1 keeps 6055 as today. Others bind to loopback on `esphome_port + 2` and are not published (the API is unauthenticated). |
+| ESPHome port | Assigned once per camera `id` from 6053, 6063, 6073, 6083 (lowest free) and stored with the MAC, so editing or reordering the list never moves a camera to another port. `config.yaml` publishes these four, which is why the first version supports four cameras. The add-on log prints each camera's port at start. |
+| Peripheral API | The camera on 6053 keeps 6055 as today. Others bind to loopback on their ESPHome port + 2 and are not published (the API is unauthenticated). |
 | Preferences | `/data/lva/cameras/<id>/preferences.json`. Wake word, sensitivity, volume and mute are per satellite, as HA expects. Downloaded wake-word models and custom sounds stay shared. |
 | Area | Assigned on the device in HA, once. HA stores it against the device, which is keyed by the stable MAC. |
 | Assistant and wake word | Chosen per satellite in HA, as today. `wake_model` only sets the initial default. |
 
 Migration from an existing single-camera install: on the first multi-camera
 start, if `/data/lva/device-mac` exists and no camera has an identity yet, the
-first camera adopts it along with the existing preferences. After that
-identities are keyed by `id` only, so reordering the list never swaps devices.
-The existing HA device, its area and its automations survive.
+first camera in the list adopts that MAC and gets a copy of the existing
+preferences. After that identities are keyed by `id` only. The existing HA
+device, its area and its automations survive, and the single-camera files are
+left in place so switching back still works.
 
 Identity delivery: the pinned LVA is now 1.1.18, whose native `MAC_ADDRESS`
 option carries the persisted address. The `getmac` monkeypatch in
@@ -445,12 +453,14 @@ built for them.
 unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/
   sitecustomize.py        loads ucv.lva_hook when arbitration is enabled (step 4)
   ucv/config.py           options.json -> normalised cameras        (pure, tested)
+  ucv/identity.py         stable MAC and port per camera id         (tested)
+  ucv/prepare.py          what run-addon.sh calls: validate, write runtime files
   ucv/scoring.py          RMS, dBFS, score formula                  (pure, tested)
   ucv/arbitration.py      state machine with injected clock         (pure, tested)
   ucv/arbiter.py          asyncio Unix-socket daemon around the core
   ucv/lva_hook.py         the LVA wrapper described in 3.5
 tests/
-  test_config.py  test_scoring.py  test_arbitration.py  test_lva_hook.py
+  test_config.py  test_identity.py  test_scoring.py  test_arbitration.py  test_lva_hook.py
 ```
 
 Pure modules use the standard library only, so the tests run on any machine
@@ -473,9 +483,11 @@ Decided in review:
 
 Still open, to be answered by measurement in step 0, not by opinion:
 
-7. **Does the AI 360 work at all with this stack?** Upstream is only tested
-   on the G4 Instant. To verify: RTSP audio codec and level, speaker support
-   as reported by Protect, talkback format, and both latencies.
+7. **Does the AI 360 work at all with this stack?** Answered: yes. One AI 360
+   was run on the unmodified upstream add-on (single camera, low-resolution
+   RTSP stream) and wake word, pipeline and spoken reply through the camera
+   all work well. Still to record: the two latencies, and the same check on
+   the LVA 1.1.18 image this branch uses.
 8. **Does the camera apply automatic gain control to the microphone?** If
    RMS at 1 m and at 5 m differ by only a few dB, energy cannot rank the
    cameras and the score needs another cue (for example the ratio of direct
@@ -508,8 +520,8 @@ behaviour intact until the feature is switched on by configuration.
 | 0 | **Hardware check, no feature code.** Run the unmodified add-on image against one AI 360, then the other (`./test-addon.sh --run`). Record both mic sources at once while speaking from marked positions; measure level difference, stream skew and round-trip latency. Answers questions 7 to 10. | Measurements written into this file. |
 | 1 | **Arbitration core and tests.** `ucv/scoring.py`, `ucv/arbitration.py`, `tests/`, CI job. No runtime change. **Done.** | `python3 -m pytest tests/` |
 | 1b | **Bump the pinned LVA to 1.1.18** and use its native `MAC_ADDRESS` option for the persisted identity. **Done.** | `./test-addon.sh` |
-| 2 | **Config normalisation.** `ucv/config.py` with tests; `config.yaml` schema, translations and example for `cameras` and `arbitration`. Legacy path still the only one wired up. | Unit tests, add-on linter, existing smoke test. |
-| 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions, identity migration. Cameras now work as independent satellites with HA's first-come behaviour. | Smoke test extended to two cameras: distinct device names, stable across restart, no secrets in logs. |
+| 2 | **Config normalisation.** `ucv/config.py` with tests; `config.yaml` schema, translations and example for `cameras` and `arbitration`. Legacy path still the only one wired up. **Done.** | `python3 -m pytest tests/`, existing smoke test. |
+| 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions, identity migration. Cameras now work as independent satellites with HA's first-come behaviour. **Done.** | `./test-addon.sh`: one camera, then the same install switched to two. Distinct device names, the first camera keeps the old identity, both stable across restart, each microphone has a reader, no password or RTSP URL in the log. |
 | 4 | **Arbiter daemon and LVA hook.** Deferred wake, score, state reporting, fail-open. | Hook unit tests against a fake socket; smoke test asserts the hook reports active on the pinned LVA; real two-camera test. |
 | 5 | **Presence tie-break** from Protect events. | Unit tests for the tie rules; decision log on hardware. |
 | 6 | **Echo tail, follow-up delay, pre-roll.** | Decision log on hardware; a follow-up question round trip. |

@@ -21,7 +21,9 @@ arbitration. Read it before touching that work, and keep it current.
 
 | Path | Purpose |
 |---|---|
-| `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, `sitecustomize.py`), `translations/`, `DOCS.md`, `CHANGELOG.md` |
+| `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, the `ucv` Python package), `translations/`, `DOCS.md`, `CHANGELOG.md` |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `scoring.py` and `arbitration.py` are pure (no I/O, time passed in) so they can be tested without Docker |
+| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path` |
 | `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
 | `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
 | `test-addon.sh` | Builds the add-on image and smoke-tests it |
@@ -42,12 +44,13 @@ fix to one almost always belongs in the other.
 docker compose --profile speaker config --quiet    # validate the Compose file
 python3 scripts/check-addon-version.py origin/main # the CI version check, locally
 bash -n start.sh test-addon.sh unifi-camera-voice/rootfs/usr/local/bin/*.sh   # shell syntax check
+python3 -m pytest tests/                 # unit tests for the pure Python in ucv/ (needs pytest, no Docker)
+python3 -m pytest tests/test_arbitration.py -k tie   # a subset
 ```
 
 CI (`.github/workflows/lint.yaml`) runs the version check and
-`frenck/action-addon-linter` on pushes and pull requests to `main`. There is
-no unit-test suite yet; `BUILD.md` adds `tests/` run with
-`python3 -m pytest tests/`.
+`frenck/action-addon-linter` and the unit tests on pushes and pull requests
+to `main`.
 
 The smoke test uses unreachable endpoints. It proves the three processes
 start, that the configured password never appears in the log, and that the
@@ -69,11 +72,13 @@ works; that needs `--run` with a real camera.
 - **Do not change single-camera behaviour.** Existing option keys, device
   identity (the persisted MAC in `/data/lva/device-mac`), PulseAudio names
   and ports 6053/6055 are a compatibility surface for installed users.
-- **LVA is a pinned dependency, not our code.** The add-on patches it only
-  through `rootfs/opt/unifi-camera-voice/python/sitecustomize.py`. Any patch
-  must check that what it wraps exists and fall back to stock behaviour if
-  not. Re-verify patches whenever the pinned version in the `Dockerfile`
-  changes.
+- **LVA is a pinned dependency, not our code.** Prefer its own options and
+  environment variables. Where it has to be patched at runtime (the planned
+  wake-word hook), the patch lives under
+  `rootfs/opt/unifi-camera-voice/python/`, checks that what it wraps exists,
+  and falls back to stock behaviour if not. Re-run `./test-addon.sh` and
+  re-verify any patch whenever the pinned version in the `Dockerfile`
+  changes; the smoke test matches LVA log lines.
 - **Pin versions in the add-on `Dockerfile`** (LVA, Node, `unifi-protect`).
 
 ## Conventions
@@ -97,7 +102,8 @@ JavaScript (speaker bridge): ES modules (`.mjs`), Node 24, top-level `await`,
 indent, double quotes, trailing commas, one reconnect loop with a 3 s delay.
 
 Python: standard library only, type hints, double quotes, `main()` returning
-an exit code.
+an exit code for scripts. Keep decision logic free of I/O and clocks and
+cover it with tests named after the behaviour they pin down.
 
 Docs: user-facing behaviour is documented in three places that must agree:
 `README.md`, `unifi-camera-voice/DOCS.md` and

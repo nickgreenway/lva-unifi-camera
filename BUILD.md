@@ -160,7 +160,7 @@ upstream used for its MAC patch.
 ```text
                          one container
  ┌──────────────────────────────────────────────────────────────────┐
- │ PulseAudio (1)   sources: ucv_<id>_mic   sinks: ucv_<id>_out     │
+ │ PulseAudio (1)   sources: ucv_camera_N_mic, sinks: ucv_camera_N_out│
  │ ffmpeg RTSP reader (N)  ── one per camera, own reconnect loop    │
  │ LVA (N)  ── own MAC, port, preferences, source, sink             │
  │    └─ ucv.lva_hook: score + "may I wake?" ──┐                    │
@@ -182,9 +182,25 @@ Alternatives considered:
 
 ### 3.2 Config schema
 
-One schema, the add-on's `options.json`. Existing keys keep their meaning.
+Configuration is flat: every option is a plain field, so the Home Assistant
+form needs no YAML. (The first implementation used a `cameras` list of
+objects, which Home Assistant renders as a YAML editor. It was replaced after
+review.) Cameras are entered in numbered slots.
 
 ```yaml
+# Camera 1: the existing single-camera keys, unchanged
+rtsp_url: "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp"
+protect_camera: "Camera Name 1"      # exact Protect display name
+client_name: unifi-camera-satellite   # satellite name in Home Assistant
+
+# Camera 2 (shown in the form; empty means "no second camera")
+camera_2_rtsp_url: "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_2?enableSrtp"
+camera_2_protect_camera: "Camera Name 2"
+camera_2_name: ""                     # empty: use the Protect name
+
+# Cameras 3 and 4: same three keys, hidden until "show unused optional
+# configuration options" is switched on
+
 # Shared (unchanged)
 protect_controller: "PROTECT_CONTROLLER"
 protect_username: "LOCAL_USERNAME"
@@ -193,52 +209,36 @@ verify_tls: false
 mic_rate: 16000
 debug_logging: false
 
-# Legacy single-camera keys (unchanged, used only when `cameras` is empty)
-rtsp_url: ""
-protect_camera: ""
-client_name: unifi-camera-satellite
-
-# New
-cameras:
-  - id: living_room                 # stable slug, [a-z0-9_]{1,24}; keys identity and state
-    name: Living Room Camera        # satellite name shown in Home Assistant
-    rtsp_url: "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp"
-    protect_camera: "Camera Name 1" # exact Protect display name
-    gain_offset_db: 0.0             # optional, calibration added to the energy term
-    group: downstairs               # optional, cameras only compete inside a group
-  - id: kitchen
-    name: Kitchen Camera
-    rtsp_url: "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_2?enableSrtp"
-    protect_camera: "Camera Name 2"
-
-wake_model: hey_jarvis              # optional default wake word for new satellites
-
-arbitration:                        # all optional
-  enabled: true                     # default: true when 2+ cameras share a group
-  window_ms: 250                    # wait after the first detection
-  tie_margin_db: 3.0                # scores closer than this are a tie
-  confidence_weight_db: 6.0         # how much full confidence is worth, in dB
-  energy_window_ms: 1000            # audio before the detection used for RMS
-  echo_tail_ms: 3000                # keep the group quiet this long after a reply
-  presence: protect                 # tie-break source: protect | none
-  presence_hold_s: 10               # a person seen this recently counts as present
-  log_decisions: true               # one log line per decision, for calibration
+# Advanced, all optional and hidden by default
+wake_model: hey_jarvis                # initial wake word for new satellites
+camera_2_group: downstairs            # per slot; cameras compete inside a group
+camera_2_gain_offset_db: 0.0          # per slot; calibration for the energy term
+arbitration_enabled: true             # default: true when 2+ cameras share a group
+arbitration_window_ms: 250            # wait after the first detection
+arbitration_tie_margin_db: 3.0        # scores closer than this are a tie
+arbitration_confidence_weight_db: 6.0 # how much full confidence is worth, in dB
+arbitration_energy_window_ms: 1000    # audio before the detection used for RMS
+arbitration_echo_tail_ms: 3000        # keep the group quiet this long after a reply
+arbitration_presence: protect         # tie-break source: protect | none
+arbitration_presence_hold_s: 10       # a person seen this recently counts as present
+arbitration_log_decisions: true       # one log line per decision, for calibration
 ```
 
-Normalisation rules, implemented once in `ucv/config.py` and unit tested:
+Rules, implemented once in `ucv/config.py` and unit tested:
 
-- `cameras` empty: build one camera from the legacy keys with the legacy
-  names (`camera_mic`, `lva_out`), legacy ports, legacy MAC file and legacy
-  preferences path. No arbiter, no hook. Behaviour is identical to today.
-- `cameras` non-empty and a legacy per-camera key also set: refuse to start
-  with a clear message, rather than guess.
-- Duplicate `id`, duplicate port, duplicate `protect_camera`, more than the
-  supported number of cameras: refuse to start.
-- Secrets are never logged. The smoke test keeps asserting that.
-
-The schema change in `config.yaml` makes `rtsp_url`, `protect_camera` and
-`client_name` optional (`str?`) and adds `cameras` (list of objects) and
-`arbitration` (object of optional fields).
+- A slot is in use when its RTSP URL or Protect name is filled in. Filling in
+  only one of the two is a startup error that names the slot.
+- Only slot 1 in use: the historical names (`camera_mic`, `lva_out`), port,
+  MAC file and preferences path. No arbiter, no hook. Behaviour is identical
+  to upstream. No existing option key changes type or meaning.
+- Any other combination: every camera gets `ucv_camera_N_mic` /
+  `ucv_camera_N_out`. Slots may be skipped.
+- With several cameras, a satellite without a name of its own (or camera 1
+  left at the default `unifi-camera-satellite`) takes its Protect name.
+- The same RTSP URL, Protect camera or satellite name in two slots is a
+  startup error: it is almost always a paste mistake.
+- Error messages name the slot and never echo a value. Secrets are never
+  logged; the smoke test asserts it.
 
 ### 3.3 Process and task model
 
@@ -247,7 +247,7 @@ The schema change in `config.yaml` makes `rtsp_url`, `protect_camera` and
 
 | Process | Count | Notes |
 |---|---|---|
-| PulseAudio | 1 | One `module-pipe-source` and one `module-null-sink` per camera. Names are exact and non-overlapping (`ucv_<id>_mic`, `ucv_<id>_out`) because LVA's `soundcard` library falls back to fuzzy name matching. |
+| PulseAudio | 1 | One `module-pipe-source` and one `module-null-sink` per camera. Names are exact and non-overlapping (`ucv_camera_N_mic`, `ucv_camera_N_out`) because LVA's `soundcard` library falls back to fuzzy name matching. |
 | ffmpeg RTSP reader | N | Same command as today, one reconnect loop per camera. One camera dropping does not disturb the others. |
 | Arbiter | 0 or 1 | Only when arbitration is enabled. Python standard library only. |
 | LVA | N | Stock entrypoint, per-process environment (see 3.4). |
@@ -269,21 +269,20 @@ and that camera's port.
 
 | Property | Rule |
 |---|---|
-| MAC | Stable, per camera `id`, stored with the port in `/data/lva/cameras/<id>/identity.json`. New ones are generated once as locally administered addresses (`02:xx:xx:xx:xx:xx`). |
+| MAC | Camera 1 uses `/data/lva/device-mac`, the file a single-camera install has always used. Cameras 2 to 4 each get a locally administered address (`02:xx:xx:xx:xx:xx`), generated once and stored in `/data/lva/cameras/camera_N/identity.json`. |
 | Device name | `lva-<mac>` (LVA's rule), therefore unique and stable. |
 | Friendly name | The camera's `name`. |
-| ESPHome port | Assigned once per camera `id` from 6053, 6063, 6073, 6083 (lowest free) and stored with the MAC, so editing or reordering the list never moves a camera to another port. `config.yaml` publishes these four, which is why the first version supports four cameras. The add-on log prints each camera's port at start. |
-| Peripheral API | The camera on 6053 keeps 6055 as today. Others bind to loopback on their ESPHome port + 2 and are not published (the API is unauthenticated). |
-| Preferences | `/data/lva/cameras/<id>/preferences.json`. Wake word, sensitivity, volume and mute are per satellite, as HA expects. Downloaded wake-word models and custom sounds stay shared. |
+| ESPHome port | Fixed by slot: 6053, 6063, 6073, 6083. `config.yaml` publishes these four, which is why the first version supports four cameras. The add-on log prints each camera's port at start. |
+| Peripheral API | Camera 1 keeps 6055 as today. Others bind to loopback on their ESPHome port + 2 and are not published (the API is unauthenticated). |
+| Preferences | Camera 1 keeps the existing `/data/lva/configuration/preferences.json`; cameras 2 to 4 use `/data/lva/cameras/camera_N/preferences.json`. Wake word, sensitivity, volume and mute are per satellite, as HA expects. Downloaded wake-word models and custom sounds stay shared. |
 | Area | Assigned on the device in HA, once. HA stores it against the device, which is keyed by the stable MAC. |
 | Assistant and wake word | Chosen per satellite in HA, as today. `wake_model` only sets the initial default. |
 
-Migration from an existing single-camera install: on the first multi-camera
-start, if `/data/lva/device-mac` exists and no camera has an identity yet, the
-first camera in the list adopts that MAC and gets a copy of the existing
-preferences. After that identities are keyed by `id` only. The existing HA
-device, its area and its automations survive, and the single-camera files are
-left in place so switching back still works.
+No migration is needed when a second camera is added: camera 1 reads the same
+identity and preferences files with or without other slots in use, so it stays
+the same HA device with its area, assistant and automations. An identity
+belongs to a slot, not to a URL, so a camera's details should stay in the slot
+they were first entered in.
 
 Identity delivery: the pinned LVA is now 1.1.18, whose native `MAC_ADDRESS`
 option carries the persisted address. The `getmac` monkeypatch in
@@ -335,13 +334,13 @@ timestamps messages on receipt with its own monotonic clock; clients send no
 timestamps.
 
 ```text
-hook    -> {"type":"hello","camera":"kitchen"}
-hook    -> {"type":"detection","camera":"kitchen","seq":17,"phrase":"Hey Jarvis",
+hook    -> {"type":"hello","camera":"camera_2"}
+hook    -> {"type":"detection","camera":"camera_2","seq":17,"phrase":"Hey Jarvis",
             "confidence":0.991,"cutoff":0.97,"rms_dbfs":-31.2}
 arbiter -> {"type":"decision","seq":17,"grant":false,"reason":"lost",
-            "winner":"living_room","scores":{"living_room":-24.1,"kitchen":-27.6}}
-hook    -> {"type":"state","camera":"kitchen","state":"idle"}
-bridge  -> {"type":"presence","camera":"kitchen","person":true}
+            "winner":"camera_1","scores":{"camera_1":-24.1,"camera_2":-27.6}}
+hook    -> {"type":"state","camera":"camera_2","state":"idle"}
+bridge  -> {"type":"presence","camera":"camera_2","person":true}
 ```
 
 #### State machine (per group)
@@ -453,7 +452,7 @@ built for them.
 unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/
   sitecustomize.py        loads ucv.lva_hook when arbitration is enabled (step 4)
   ucv/config.py           options.json -> normalised cameras        (pure, tested)
-  ucv/identity.py         stable MAC and port per camera id         (tested)
+  ucv/identity.py         stable MAC and port per camera slot       (tested)
   ucv/prepare.py          what run-addon.sh calls: validate, write runtime files
   ucv/scoring.py          RMS, dBFS, score formula                  (pure, tested)
   ucv/arbitration.py      state machine with injected clock         (pure, tested)
@@ -480,6 +479,7 @@ Decided in review:
 | 4 | Other Assist satellites within earshot? | None, so HA's cooldown only ever sees the cameras. |
 | 5 | Presence source? | Protect smart-detect events, with detection zones drawn per room. |
 | 6 | Camera limit? | Four in the first version. |
+| 7 | How are cameras entered? | Plain fields per camera on the Configuration tab. No YAML. |
 
 Still open, to be answered by measurement in step 0, not by opinion:
 
@@ -504,7 +504,6 @@ Still open, to be answered by measurement in step 0, not by opinion:
 Smaller points I intend to settle as written unless you object:
 
 - Area is assigned in HA rather than pushed from config.
-- Legacy keys and `cameras` together are a startup error, not a merge.
 - `BUILD.md` and `CLAUDE.md` live in their own commits so they can be left
   out of an upstream pull request.
 
@@ -520,8 +519,8 @@ behaviour intact until the feature is switched on by configuration.
 | 0 | **Hardware check, no feature code.** Run the unmodified add-on image against one AI 360, then the other (`./test-addon.sh --run`). Record both mic sources at once while speaking from marked positions; measure level difference, stream skew and round-trip latency. Answers questions 7 to 10. | Measurements written into this file. |
 | 1 | **Arbitration core and tests.** `ucv/scoring.py`, `ucv/arbitration.py`, `tests/`, CI job. No runtime change. **Done.** | `python3 -m pytest tests/` |
 | 1b | **Bump the pinned LVA to 1.1.18** and use its native `MAC_ADDRESS` option for the persisted identity. **Done.** | `./test-addon.sh` |
-| 2 | **Config normalisation.** `ucv/config.py` with tests; `config.yaml` schema, translations and example for `cameras` and `arbitration`. Legacy path still the only one wired up. **Done.** | `python3 -m pytest tests/`, existing smoke test. |
-| 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions, identity migration. Cameras now work as independent satellites with HA's first-come behaviour. **Done.** | `./test-addon.sh`: one camera, then the same install switched to two. Distinct device names, the first camera keeps the old identity, both stable across restart, each microphone has a reader, no password or RTSP URL in the log. |
+| 2 | **Config normalisation.** `ucv/config.py` and `ucv/identity.py` with tests; `config.yaml` schema, field labels and example for the per-camera fields and the `arbitration_*` options. **Done.** | `python3 -m pytest tests/`, existing smoke test. |
+| 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions. Cameras now work as independent satellites with HA's first-come behaviour. **Done.** | `./test-addon.sh`: one camera, then a second camera added to the same install. Distinct device names, camera 1 keeps its identity, both stable across restart, each microphone has a reader, no password or RTSP URL in the log. |
 | 4 | **Arbiter daemon and LVA hook.** Deferred wake, score, state reporting, fail-open. | Hook unit tests against a fake socket; smoke test asserts the hook reports active on the pinned LVA; real two-camera test. |
 | 5 | **Presence tie-break** from Protect events. | Unit tests for the tie rules; decision log on hardware. |
 | 6 | **Echo tail, follow-up delay, pre-roll.** | Decision log on hardware; a follow-up question round trip. |

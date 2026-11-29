@@ -105,6 +105,12 @@ question, every other camera ignores the wake word, however clearly it hears
 it. They also stay quiet for three seconds after a reply ends, so a reply
 coming out of one camera's speaker cannot wake another.
 
+**The first word is not lost.** The wake word is only recognised a moment
+after you finish saying it, so a command spoken straight after it ("Hey
+Jarvis, turn on the TV") used to lose its first word. Each camera now keeps
+the last second and a half of audio, and the camera that answers sends the
+400 ms from before the detection first, followed by everything since.
+
 **A stuck listener is reset.** If a camera sits in "listening" for 15 seconds
 with no progress from Home Assistant (for example a stalled speech-to-text
 call), it is returned to idle and the log says so. This also frees the other
@@ -113,8 +119,13 @@ cameras.
 If anything in this mechanism fails, each camera simply answers on its own
 again, as if it were the only one. It never stops the cameras from answering.
 
-One thing is not connected yet: breaking a near-tie by which camera sees a
-person. Until then a near-tie goes to the higher score.
+**Near-ties go to the camera that sees you.** When two cameras score within
+3 of each other, the one on which UniFi Protect is currently detecting a
+person answers. This needs person detection switched on for the cameras in
+Protect. If both or neither see a person, the higher score answers. In rooms
+that are open to each other, draw each camera's smart-detection zone around
+its own room in Protect, otherwise both will see you and the tie-break cannot
+help.
 
 ### Reading the log
 
@@ -130,15 +141,35 @@ A wake word heard by both cameras:
   louder; a difference of 6 is roughly twice as loud.
 - **confidence** is the wake-word detector's certainty, and the percentage
   shows where it sits between your sensitivity setting and certain.
-- **score** is the level, plus the camera's calibration, plus up to 6 for
-  confidence. The highest score answers.
+- **score** is the level, plus the camera's calibration, plus up to 2 for
+  confidence. The highest score answers. Loudness is deliberately the main
+  ingredient: on real cameras it follows distance and confidence does not.
+- **sees a person** appears after a camera's figures when Protect is detecting
+  a person there, and the line ends with `tie broken by presence` when that
+  decided it.
 - **arrived ... apart** is the delay between the cameras' streams.
 
-A wake word that was ignored, and why:
+A wake word that was suppressed, and why:
 
 ```text
-[arbiter] camera_1 (Living Room) ignored: camera_2 (Kitchen) has the conversation | level -15.0 dBFS, confidence 0.950 (75% above cutoff) | 4200 ms after the last decision
+[arbiter] suppressed camera_1 (Living Room): camera_2 (Kitchen) in active conversation (listening) | level -15.0 dBFS, confidence 0.950 (75% above cutoff) | 4200 ms after the last decision
+[arbiter] suppressed camera_1 (Living Room): echo guard, a reply just ended | level -30.1 dBFS
+[arbiter] suppressed camera_1 (Living Room): duplicate, this wake word was just decided | level -31.0 dBFS | 310 ms after the last decision
 ```
+
+The word in brackets is what the other camera was doing: `listening`
+(including waiting for your answer to a follow-up question), `thinking` or
+`speaking`.
+
+Each run on the camera that answered:
+
+```text
+[camera_2] ... Run on camera_2 (Kitchen): wake word ended about 17:02:27.412, detected 17:02:27.562, stream started 17:02:27.640, sent 512 ms of earlier audio first (448 ms from before the detection, 64 ms while deciding).
+```
+
+"Ended about" is an estimate: the detection time minus the shortest time the
+detector needs. Earlier audio is sent in whole 64 ms blocks, so the figure is
+a little above the setting.
 
 Each assistant also logs what it plays, and the speaker bridge logs when
 sound actually reaches a camera:
@@ -149,10 +180,48 @@ sound actually reaches a camera:
 [speaker-bridge] camera_2: finished playing on "Kitchen" after 3.4 s
 ```
 
+Person detection is logged when it starts and stops:
+
+```text
+[speaker-bridge] presence: watching 2 camera(s) for people
+[speaker-bridge] presence: camera_2 sees a person
+[speaker-bridge] presence: camera_2 no longer sees a person
+```
+
 The quoted name on the speaker-bridge lines is the camera in UniFi Protect
 that received the audio. To check the routing, use Home Assistant's Assist
 satellite **Announce** action on one satellite at a time and confirm that the
 right camera speaks and that the lines above name it.
+
+### Testing that a conversation is protected
+
+This checks that a camera in a conversation keeps it when the other camera
+hears the wake word. Have the add-on log open.
+
+During a reply (simplest):
+
+1. Stand under the first camera and say "Hey Jarvis, tell me a long story."
+2. While it is still talking, walk under the second camera and say
+   "Hey Jarvis" clearly.
+3. Expected: no chime from the second camera, the story continues, and the
+   log shows `suppressed camera_N (...): camera_M (...) in active conversation
+   (speaking)`.
+
+During a follow-up question:
+
+1. Stand under the first camera and say "Hey Jarvis, ask me a question."
+2. Wait for it to finish asking. It is now listening for your answer without
+   a wake word.
+3. Within a few seconds, from under the second camera, say
+   "Hey Jarvis, what time is it?"
+4. Expected: no chime from the second camera. The first camera takes what
+   you said as your answer, in the same conversation. The log shows
+   `suppressed ... in active conversation (listening)`, and Home Assistant
+   shows one pipeline run for that moment, not two.
+
+If no `suppressed` line appears, the second camera did not detect the wake
+word at all, which is not a failure of the rule. Repeat it closer to that
+camera.
 
 ### Tuning
 
@@ -164,6 +233,11 @@ All of these are under **Show unused optional configuration options**.
 - **One camera always reports a higher level, even when you stand midway.**
   Give the quieter camera a **loudness calibration** equal to the usual
   difference, for example `4`.
+- **You want a faster chime.** When both cameras hear you, the add-on already
+  decides the moment the second one reports, usually well under 250 ms. The
+  full wait only applies when one camera alone hears the wake word. Lowering
+  **Closest camera: wait (ms)** to about `150` shortens that case, at the
+  risk of deciding before a slower stream arrives.
 - **Both cameras answer, and the log shows one "answers ... no other camera
   heard it" line followed by an "ignored: same wake word was just decided"
   line.** The second camera's stream is slower than the wait. Add the
@@ -172,6 +246,11 @@ All of these are under **Show unused optional configuration options**.
 - **A camera wakes on another camera's reply.** Raise **Closest camera: quiet
   time after a reply (ms)**, or lower the satellites' speaker volume.
 - **Long requests are cut off.** Raise **Reset a stuck listener after (s)**.
+- **The first word of a command is still missing.** Raise **Audio to send
+  from before the wake word was detected (ms)**, for example to `600`. Check
+  the `Run on` line to see how much was sent.
+- **The end of the wake word ("...vis") appears in the recognised text.**
+  Lower the same setting, for example to `250`.
 
 ### Advanced options
 

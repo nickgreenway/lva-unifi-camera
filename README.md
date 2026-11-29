@@ -64,6 +64,9 @@ optional configuration options** is switched on. No YAML is involved.
   answers and the others stay quiet. A conversation belongs to the camera
   that started it: while it is listening, thinking, speaking or waiting for a
   follow-up, the other cameras ignore the wake word.
+- A near-tie goes to the camera on which UniFi Protect is detecting a person.
+- A command spoken straight after the wake word keeps its first word: the
+  answering camera sends the audio from just before the detection first.
 - A camera stuck in "listening" with no progress from Home Assistant is reset
   after 15 seconds.
 - Every decision, every playback and its camera are written to the add-on
@@ -86,6 +89,7 @@ Run the unit tests for the configuration, identity and camera-selection logic
 
 ```sh
 python3 -m pytest tests/
+node --test tests/js/
 ```
 
 To test with a real camera, copy and fill in the options template, then run:

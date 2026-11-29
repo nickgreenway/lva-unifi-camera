@@ -1,12 +1,16 @@
 import { spawn } from "node:child_process";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import net from "node:net";
 import { ProtectClient } from "unifi-protect";
+import { PresenceTracker } from "./presence.mjs";
 
 const credentialsPath =
   process.env.UFP_CREDENTIALS_PATH ?? "/data/ufp.json";
 const runtimeConfigPath = process.env.UCV_RUNTIME_CONFIG;
 const pulseServer = process.env.PULSE_SERVER ?? "unix:/run/pulse/native";
+// Set when person detection should feed the closest-camera tie-break.
+const presenceSocketPath = process.env.UCV_PRESENCE_SOCKET;
 const readinessPath = "/tmp/talkback-ready";
 const shutdown = new AbortController();
 
@@ -270,5 +274,87 @@ async function runTalkback(target) {
   }
 }
 
+// Sends lines to the arbitration service, connecting when needed. A message
+// lost to a broken connection does not matter: sightings are repeated.
+function arbitrationWriter(path) {
+  let socket = null;
+
+  return (message) => {
+    if (socket === null) {
+      const connection = net.createConnection(path);
+      connection.on("error", () => {});
+      connection.on("close", () => {
+        if (socket === connection) {
+          socket = null;
+        }
+      });
+      socket = connection;
+    }
+    socket.write(`${JSON.stringify(message)}\n`);
+  };
+}
+
+// Watches Protect for person detections on the configured cameras. It has its
+// own connection and loop, so it can never interrupt talkback.
+async function runPresence() {
+  const send = arbitrationWriter(presenceSocketPath);
+  const log = (line) => console.log(`[speaker-bridge] presence: ${line}`);
+
+  while (!shutdown.signal.aborted) {
+    let refreshTimer;
+
+    try {
+      await using client = await ProtectClient.connect({
+        host: controller,
+        username: credentials.username,
+        password: credentials.password,
+        verifyTls: credentials.verifyTls ?? false,
+        signal: shutdown.signal,
+      });
+
+      const cameraIdsByProtectId = new Map();
+      for (const target of targets) {
+        const camera = client.cameras.find(
+          (candidate) =>
+            candidate.name.toLowerCase() === target.cameraName.toLowerCase(),
+        );
+        if (camera) {
+          cameraIdsByProtectId.set(camera.id, target.id);
+        }
+      }
+
+      const tracker = new PresenceTracker({ cameraIdsByProtectId, send, log });
+      log(`watching ${cameraIdsByProtectId.size} camera(s) for people`);
+
+      refreshTimer = setInterval(() => {
+        tracker.refresh(
+          (protectId) =>
+            client.cameras.find((candidate) => candidate.id === protectId)
+              ?.config?.isSmartDetected,
+        );
+      }, 3000);
+
+      for await (const event of client.events({ signal: shutdown.signal })) {
+        tracker.onEvent(event);
+      }
+    } catch (error) {
+      if (!shutdown.signal.aborted) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`[speaker-bridge] presence: ${reason}`);
+      }
+    } finally {
+      clearInterval(refreshTimer);
+    }
+
+    if (!shutdown.signal.aborted) {
+      log("reconnecting in 15 seconds");
+      await sleep(15000);
+    }
+  }
+}
+
 await rm(readinessPath, { force: true });
-await Promise.all(targets.map((target) => runTalkback(target)));
+await Promise.all([
+  ...targets.map((target) => runTalkback(target)),
+  ...(presenceSocketPath ? [runPresence()] : []),
+]);

@@ -100,7 +100,7 @@ EOF
                     exit 1
                 fi
                 FIRST_DEVICE_NAME="$(
-                    sed -nE 's/^Device name: (lva-[[:xdigit:]]+)$/\1/p' <<<"$LOGS" |
+                    sed -nE 's/^.*Device name: (lva-[[:xdigit:]]+)$/\1/p' <<<"$LOGS" |
                         tail -1
                 )"
                 [[ -n "$FIRST_DEVICE_NAME" ]] || {
@@ -131,7 +131,7 @@ EOF
 
             LOGS="$(docker logs "$CONTAINER_ID" 2>&1)"
             SECOND_DEVICE_NAME="$(
-                sed -nE 's/^Device name: (lva-[[:xdigit:]]+)$/\1/p' <<<"$LOGS" |
+                sed -nE 's/^.*Device name: (lva-[[:xdigit:]]+)$/\1/p' <<<"$LOGS" |
                     tail -1
             )"
             if [[ -n "$SECOND_DEVICE_NAME" ]]; then

@@ -93,8 +93,8 @@ fi
 
 [[ "$LVA_MAC_ADDRESS" =~ ^[[:xdigit:]]{2}(:[[:xdigit:]]{2}){5}$ ]] ||
     die "The persisted ESPHome device MAC is invalid."
-export LVA_MAC_ADDRESS="${LVA_MAC_ADDRESS,,}"
-export PYTHONPATH="/opt/unifi-camera-voice/python${PYTHONPATH:+:$PYTHONPATH}"
+# Linux Voice Assistant derives its ESPHome identity from this address.
+export MAC_ADDRESS="${LVA_MAC_ADDRESS,,}"
 
 rm -rf \
     /app/configuration \

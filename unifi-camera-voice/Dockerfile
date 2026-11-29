@@ -1,15 +1,21 @@
 FROM node:24.21.0-trixie-slim AS node
 
-FROM ghcr.io/ohf-voice/linux-voice-assistant:1.1.15
+FROM ghcr.io/ohf-voice/linux-voice-assistant:1.1.18
 
 ARG BUILD_ARCH
 ARG BUILD_VERSION
 
+# The Linux Voice Assistant image force-purges Mesa/LLVM packages that other
+# installed packages still depend on, and apt refuses to install anything in
+# that state, so repair it first. It also ships pipewire-alsa, which conflicts
+# with the PulseAudio server this add-on runs; the trailing "-" removes it.
 RUN apt-get update \
+    && apt-get install -y --no-install-recommends --fix-broken \
     && apt-get install -y --no-install-recommends \
         ffmpeg \
         jq \
         pulseaudio \
+        pipewire-alsa- \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=node /usr/local/ /usr/local/

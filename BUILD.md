@@ -1,9 +1,12 @@
 # BUILD: multiple cameras with "closest camera answers" arbitration
 
-Status: **steps 1 to 3 of the plan are implemented and covered by unit tests
-and the Docker smoke test. One AI 360 has been confirmed working on the
-upstream single-camera add-on. Arbitration itself (step 4 onward) is not wired
-in yet, and nothing multi-camera has run on real hardware.**
+Status: **steps 1 to 4 of the plan are implemented: several cameras run as
+separate satellites and wake-word arbitration is wired in, with a listening
+watchdog and per-camera playback logging. Covered by unit tests and by a
+Docker test that drives the pinned LVA's real wake-up code through the hook.
+Two AI 360s run on the fork as separate satellites; arbitration itself has not
+yet been exercised on real cameras. Presence tie-break (step 5) is not
+connected.**
 
 Goal: one instance of this project runs N UniFi Protect cameras. Each camera is
 its own Assist satellite in Home Assistant. When several cameras hear the same
@@ -292,21 +295,48 @@ option carries the persisted address. The `getmac` monkeypatch in
 
 #### The hook (inside each LVA process)
 
-`ucv/lva_hook.py`, loaded from `sitecustomize.py` only when
-`UCV_ARBITER_SOCKET` is set. LVA internals it touches:
+`ucv/lva_hook.py`. `sitecustomize.py` arms it in LVA processes that have a
+`UCV_CAMERA_ID`; it installs itself when LVA imports its satellite module
+(a meta-path finder, so nothing of LVA is imported early). LVA internals it
+touches:
 
 | Internal | Use |
 |---|---|
 | `VoiceSatelliteProtocol.wakeup` | Wrapped. Sends a detection to the arbiter and returns immediately; the original runs later, only on a grant. Never blocks the audio thread. |
-| `VoiceSatelliteProtocol.handle_audio` | Wrapped, read-only. Keeps per-chunk sample counts and sums of squares for the last `energy_window_ms`, plus the raw chunks since the last detection (for pre-roll, see below). |
-| `VoiceSatelliteProtocol._emit` | Wrapped, read-only. Forwards `listening`, `thinking`, `tts_speaking`, `tts_finished`, `idle`, `pipeline_error` to the arbiter so it knows when a camera is busy. |
-| `MicroWakeWord._probabilities` | Read at detection time for the confidence value. |
+| `VoiceSatelliteProtocol.handle_audio` | Wrapped, read-only. Keeps per-chunk sample counts and sums of squares for the last `energy_window_ms`, plus the raw chunks since a pending detection (for pre-roll, see below). |
+| `VoiceSatelliteProtocol._emit` | Wrapped, read-only. Forwards `listening`, `thinking`, `speaking` and `idle` to the arbiter so it knows when a camera is busy, and logs each playback (chime, reply, timer) with its camera and sink. |
+| `VoiceSatelliteProtocol.handle_voice_event` | Wrapped, read-only. Any pipeline event from HA counts as progress for the listening watchdog. |
+| `MicroWakeWord._probabilities`, `.probability_cutoff` | Read at detection time for the confidence value. |
+| `_is_streaming_audio`, `_continue_conversation`, `_tts_finished()`, `send_messages()`, `VoiceAssistantRequest`, `VoiceAssistantAudio` | Used only to flush pre-roll on a grant and to reset a stuck pipeline. |
 
-At import the hook checks that all four exist. If not, or if the arbiter
-cannot be reached, or if it does not answer within `window_ms + 200 ms`, the
-hook **fails open**: it logs one warning and LVA behaves exactly like stock.
+At install the hook checks that the methods exist. If not, or if the arbiter
+cannot be reached, or if it does not answer within `window_ms + 500 ms`, the
+hook **fails open**: it logs a warning and LVA behaves exactly like stock.
 The cameras then answer independently and HA's first-come de-duplication is
-the safety net. Arbitration can degrade; the assistant cannot go deaf.
+the safety net. Every wrapper also falls back to the original method if the
+hook's own code raises. Arbitration can degrade; the assistant cannot go deaf.
+
+A single-camera install does not load the hook at all unless
+`listening_timeout_s` is set.
+
+#### Listening watchdog
+
+Found in the field: a stalled speech-to-text call left a satellite in
+"listening" for more than six minutes. LVA's own `stop()` does not clear that
+state (it leaves audio streaming on). The hook therefore tracks the time since
+the assistant entered "listening" or last received any pipeline event from HA.
+After `listening_timeout_s` (default 15 with several cameras) it stops
+streaming, sends HA `VoiceAssistantRequest(start=False)` so a late reply is not
+spoken, and runs LVA's own end-of-run clean-up, which reports idle and so also
+releases the group floor.
+
+#### Playback routing
+
+Each LVA plays into its own null sink and the speaker bridge sends that sink's
+monitor to that camera's talkback session, so routing is fixed by
+construction. Two log lines make it observable: the hook logs what an
+assistant plays and into which sink, and the speaker bridge logs when sound
+actually starts and stops flowing to a named Protect camera.
 
 #### Score
 
@@ -446,6 +476,23 @@ Follow-ups therefore work with upstream today, with the caveat that 0.5 s is
 too short for a camera. Tuning the delay is in the plan; nothing new has to be
 built for them.
 
+### 3.8 What the first two-camera test showed
+
+Two AI 360s in adjoining open-plan rooms, both running as satellites on the
+fork before arbitration was wired in:
+
+- The wake-word cutoff had to be lowered from the model's 0.97 to 0.80 for
+  ceiling microphones. Confidence therefore spans a fifth of the scale, not
+  3 percent, and carries more information than section 1.2 assumed.
+- One camera was in a follow-up turn (its reply had ended in a question) and
+  captured "Hey Jarvis, turn on the TV" as speech. The other camera woke on
+  that same "Hey Jarvis" and ran its own pipeline. Both executed the command.
+  HA's duplicate check could not help: the first camera produced no new wake
+  event. This is the case the group floor exists for, and it is now a named
+  test.
+- A stalled speech-to-text call left a satellite listening for over six
+  minutes. Hence the watchdog.
+
 ### 3.8 File layout
 
 ```text
@@ -459,7 +506,9 @@ unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/
   ucv/arbiter.py          asyncio Unix-socket daemon around the core
   ucv/lva_hook.py         the LVA wrapper described in 3.5
 tests/
-  test_config.py  test_identity.py  test_scoring.py  test_arbitration.py  test_lva_hook.py
+  test_config.py  test_identity.py  test_scoring.py  test_arbitration.py
+  test_arbiter_service.py  test_lva_hook.py
+  container/arbitration_probe.py   run inside the image by ./test-addon.sh
 ```
 
 Pure modules use the standard library only, so the tests run on any machine
@@ -480,6 +529,8 @@ Decided in review:
 | 5 | Presence source? | Protect smart-detect events, with detection zones drawn per room. |
 | 6 | Camera limit? | Four in the first version. |
 | 7 | How are cameras entered? | Plain fields per camera on the Configuration tab. No YAML. |
+| 8 | What if a camera is already in a conversation? | It keeps it. Every other camera in the group ignores the wake word until it is idle, including follow-up turns. |
+| 9 | Stuck in "listening"? | Reset after `listening_timeout_s` (default 15 s) without pipeline progress. |
 
 Still open, to be answered by measurement in step 0, not by opinion:
 
@@ -521,9 +572,9 @@ behaviour intact until the feature is switched on by configuration.
 | 1b | **Bump the pinned LVA to 1.1.18** and use its native `MAC_ADDRESS` option for the persisted identity. **Done.** | `./test-addon.sh` |
 | 2 | **Config normalisation.** `ucv/config.py` and `ucv/identity.py` with tests; `config.yaml` schema, field labels and example for the per-camera fields and the `arbitration_*` options. **Done.** | `python3 -m pytest tests/`, existing smoke test. |
 | 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions. Cameras now work as independent satellites with HA's first-come behaviour. **Done.** | `./test-addon.sh`: one camera, then a second camera added to the same install. Distinct device names, camera 1 keeps its identity, both stable across restart, each microphone has a reader, no password or RTSP URL in the log. |
-| 4 | **Arbiter daemon and LVA hook.** Deferred wake, score, state reporting, fail-open. | Hook unit tests against a fake socket; smoke test asserts the hook reports active on the pinned LVA; real two-camera test. |
+| 4 | **Arbiter service and LVA hook.** Deferred wake, score, state reporting, pre-roll, fail-open, decision log, listening watchdog, playback log. **Done.** | Unit tests for the hook and the service; `./test-addon.sh` checks both real assistants load the hook and connect, then runs the arbitration probe against the pinned LVA. Still needed: a run on real cameras. |
 | 5 | **Presence tie-break** from Protect events. | Unit tests for the tie rules; decision log on hardware. |
-| 6 | **Echo tail, follow-up delay, pre-roll.** | Decision log on hardware; a follow-up question round trip. |
+| 6 | **Follow-up delay.** Echo tail and pre-roll landed with step 4. Remaining: expose `continue_conversation_delay` if follow-up turns pick up the tail of the reply. | A follow-up question round trip on real cameras. |
 | 7 | **Docs and release.** README, DOCS.md, calibration guide (stand between the cameras, read the decision log, set `gain_offset_db`), CHANGELOG, version `0.2.0`. | Add-on linter and version check. |
 | 8 | **Optional.** Upstream pull request built from steps 1 to 7; extension-point proposal to OHF-Voice; standalone runner for the all-in-one image if anyone needs it. | |
 
@@ -537,8 +588,10 @@ the score in step 1 changes before any plumbing is built on it.
 `ucv/arbitration.py` is given the current time on every call and returns
 decisions; it does no I/O and reads no clock. Tests feed it detections with
 explicit timestamps and scores and assert on the decisions and their timing.
-Scenarios 1 to 17 are implemented in `tests/test_arbitration.py`; 18 arrives
-with the hook in step 4.
+Scenarios 1 to 17 are implemented in `tests/test_arbitration.py` and 18 in
+`tests/test_lva_hook.py`. `tests/test_arbiter_service.py` runs the service
+over real sockets, and `tests/container/arbitration_probe.py` (run by
+`./test-addon.sh`) repeats the key cases against the pinned LVA.
 
 | # | Scenario | Expected |
 |---|---|---|

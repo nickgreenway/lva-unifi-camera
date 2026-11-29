@@ -186,19 +186,23 @@ class ArbiterService:
 
         label = self._label(decision.camera)
         details = self._describe(decision, with_score=False)
+        verb = "suppressed"
         if decision.reason == REASON_BUSY:
-            holders = [holder for holder in self._arbiter.holders(decision.camera, decision.at) if holder != decision.camera]
-            why = f"{', '.join(self._label(holder) for holder in holders)} has the conversation" if holders else "a reply just finished (echo guard)"
+            holders = self._arbiter.holders(decision.camera, decision.at)
+            if holders:
+                why = ", ".join(f"{self._label(holder)} in active conversation ({state})" for holder, state in holders.items())
+            else:
+                why = "echo guard, a reply just ended"
         elif decision.reason == REASON_DUPLICATE:
-            why = "same wake word was just decided"
+            why = "duplicate, this wake word was just decided"
         elif decision.reason == REASON_SUPERSEDED:
             why = "replaced by a stronger detection from the same camera"
         elif decision.reason == REASON_UNCONFIGURED:
-            why = "unknown camera, allowed without arbitration"
+            verb, why = "allowed", "unknown camera, no arbitration"
         else:
             why = decision.reason
 
-        line = f"{label} ignored: {why} | {details}"
+        line = f"{verb} {label}: {why} | {details}"
         if self._last_decision_at is not None and decision.reason in (REASON_BUSY, REASON_DUPLICATE):
             line += f" | {(decision.at - self._last_decision_at) * 1000:.0f} ms after the last decision"
         self._log(line)
@@ -217,6 +221,8 @@ class ArbiterService:
         offset = self._offsets.get(decision.camera, 0.0)
         if offset:
             parts.append(f"offset {offset:+.1f} dB")
+        if self._arbiter.is_present(decision.camera, decision.at):
+            parts.append("sees a person")
         return ", ".join(parts)
 
     def _label(self, camera: str) -> str:

@@ -153,8 +153,25 @@ def test_a_camera_in_a_conversation_keeps_it():
         decision = await living.decision()
 
         assert decision == {"type": "decision", "seq": 3, "grant": False, "reason": "busy", "winner": None}
-        (line,) = [line for line in lines if "ignored" in line]
-        assert line.startswith("camera_1 (Living Room) ignored: camera_2 (Kitchen) has the conversation | level -15.0 dBFS")
+        (line,) = [line for line in lines if line.startswith("suppressed")]
+        assert line.startswith("suppressed camera_1 (Living Room): camera_2 (Kitchen) in active conversation (listening) | level -15.0 dBFS")
+
+    with_service(scenario)
+
+
+@pytest.mark.parametrize("state", ["thinking", "speaking"])
+def test_the_suppression_line_names_the_conversation_state(state):
+    async def scenario(path, lines):
+        living = await Client.connect(path, LIVING)
+        kitchen = await Client.connect(path, KITCHEN)
+        await kitchen.send({"type": "state", "state": "listening"})
+        await kitchen.send({"type": "state", "state": state})
+        await asyncio.sleep(0.05)
+
+        await living.heard(1, -15.0)
+        await living.decision()
+
+        assert any(line.startswith(f"suppressed camera_1 (Living Room): camera_2 (Kitchen) in active conversation ({state})") for line in lines)
 
     with_service(scenario)
 
@@ -180,9 +197,10 @@ def test_the_echo_guard_and_duplicates_are_explained_in_the_log():
         await living.heard(3, -30.0)
         assert (await living.decision())["reason"] == "busy"
 
-        ignored = [line for line in lines if "ignored" in line]
-        assert "same wake word was just decided" in ignored[0] and "ms after the last decision" in ignored[0]
-        assert "a reply just finished (echo guard)" in ignored[1]
+        suppressed = [line for line in lines if line.startswith("suppressed")]
+        assert suppressed[0].startswith("suppressed camera_1 (Living Room): duplicate, this wake word was just decided")
+        assert "ms after the last decision" in suppressed[0]
+        assert suppressed[1].startswith("suppressed camera_1 (Living Room): echo guard, a reply just ended")
 
     with_service(scenario)
 
@@ -217,7 +235,10 @@ def test_person_presence_from_another_connection_breaks_a_tie():
 
         assert (await living.decision())["grant"] is True
         assert (await kitchen.decision())["grant"] is False
-        assert any("tie broken by presence" in line for line in lines)
+        (line,) = [line for line in lines if "answers" in line]
+        assert "tie broken by presence" in line
+        assert "camera_1 score -26.5 dB, level -26.5 dBFS, sees a person" in line
+        assert "camera_2 score -25.0 dB, level -25.0 dBFS |" in line
 
     with_service(scenario)
 

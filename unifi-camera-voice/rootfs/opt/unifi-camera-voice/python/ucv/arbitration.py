@@ -60,7 +60,9 @@ class CameraConfig:
 class Settings:
     window_s: float = 0.25
     tie_margin_db: float = 3.0
-    confidence_weight_db: float = 6.0
+    # Kept below the tie margin: in the field, detector confidence did not
+    # track distance, so it may nudge a near-tie but never outvote loudness.
+    confidence_weight_db: float = 2.0
     echo_tail_s: float = 3.0
     presence_hold_s: float = 10.0
     # Same value as Home Assistant's WAKE_WORD_COOLDOWN.
@@ -117,6 +119,7 @@ class _Floor:
     last_report: float
     confirmed: bool = False
     spoke: bool = False
+    state: str = STATE_LISTENING
 
 
 @dataclass
@@ -238,6 +241,7 @@ class Arbiter:
                 group.floors[camera] = floor
             floor.confirmed = True
             floor.last_report = now
+            floor.state = state
             if state == STATE_SPEAKING:
                 floor.spoke = True
         elif state == STATE_IDLE:
@@ -282,13 +286,13 @@ class Arbiter:
         self._expire_floors(group, now)
         return self._is_busy(group, now)
 
-    def holders(self, camera: str, now: float) -> List[str]:
-        """The cameras in this camera's group that currently hold the floor."""
+    def holders(self, camera: str, now: float) -> Dict[str, str]:
+        """The cameras in this camera's group that hold the floor, with their conversation state."""
         group = self._group_of(camera)
         if group is None:
-            return []
+            return {}
         self._expire_floors(group, now)
-        return list(group.floors)
+        return {holder: floor.state for holder, floor in group.floors.items()}
 
     def is_present(self, camera: str, now: float) -> bool:
         seen = self._person_seen.get(camera)

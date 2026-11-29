@@ -63,7 +63,7 @@ def score_db(
     gain_offset_db: float = 0.0,
     probability: Optional[float] = None,
     cutoff: Optional[float] = None,
-    confidence_weight_db: float = 6.0,
+    confidence_weight_db: float = 2.0,
 ) -> float:
     """Combine speech energy, per-camera calibration and wake confidence into one score."""
     return level_dbfs + gain_offset_db + confidence_weight_db * normalised_confidence(probability, cutoff)

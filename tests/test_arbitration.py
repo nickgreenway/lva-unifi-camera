@@ -353,6 +353,24 @@ def test_the_group_stays_quiet_for_the_echo_tail_after_a_reply():
     assert granted(arbiter.tick(13.25)) == [KITCHEN]
 
 
+def test_the_floor_holder_and_its_state_can_be_named():
+    arbiter = make()
+    assert arbiter.holders(LIVING, 0.0) == {}
+
+    arbiter.detection(heard(KITCHEN, -25.0), 0.0)
+    arbiter.tick(0.25)
+    assert arbiter.holders(LIVING, 0.3) == {KITCHEN: STATE_LISTENING}
+
+    arbiter.state(KITCHEN, STATE_SPEAKING, 4.0)
+    assert arbiter.holders(LIVING, 4.1) == {KITCHEN: STATE_SPEAKING}
+
+    arbiter.state(KITCHEN, STATE_LISTENING, 8.0)  # a follow-up turn
+    assert arbiter.holders(LIVING, 8.1) == {KITCHEN: STATE_LISTENING}
+
+    arbiter.state(KITCHEN, STATE_IDLE, 12.0)
+    assert arbiter.holders(LIVING, 12.1) == {}
+
+
 def test_no_echo_tail_when_nothing_was_spoken():
     arbiter = make()
     arbiter.detection(heard(LIVING, -25.0), 0.0)
@@ -549,7 +567,7 @@ def test_a_detection_counts_as_connecting():
 
 
 def test_confidence_adds_to_the_score_when_the_engine_reports_it():
-    arbiter = make(settings=Settings(tie_margin_db=0.0))
+    arbiter = make(settings=Settings(tie_margin_db=0.0, confidence_weight_db=6.0))
     arbiter.detection(heard(LIVING, -25.0, confidence=0.97, cutoff=0.97), 0.0)
 
     decisions = by_camera(arbiter.detection(heard(KITCHEN, -27.0, confidence=1.0, cutoff=0.97), 0.0))
@@ -566,6 +584,32 @@ def test_without_confidence_the_score_is_energy_alone():
 
     assert decisions[LIVING].grant is True
     assert decisions[LIVING].scores == {LIVING: -25.0, KITCHEN: -27.0}
+
+
+def test_by_default_confidence_cannot_outvote_loudness():
+    """Measured on two ceiling cameras: the far one was the more confident."""
+    arbiter = make()
+    arbiter.detection(heard(LIVING, -40.8, confidence=0.92, cutoff=0.80), 0.000)
+
+    decisions = by_camera(arbiter.detection(heard(KITCHEN, -22.0, confidence=0.83, cutoff=0.80), 0.060))
+
+    assert decisions[KITCHEN].grant is True
+    assert decisions[KITCHEN].tie_break is None
+    assert decisions[KITCHEN].scores == {LIVING: -39.6, KITCHEN: -21.7}
+
+
+def test_the_default_confidence_weight_stays_inside_the_tie_margin():
+    settings = Settings()
+    assert settings.confidence_weight_db < settings.tie_margin_db
+
+    # A full swing in confidence still leaves a 3.1 dB level lead as a clear win.
+    arbiter = make()
+    arbiter.presence(LIVING, True, 0.0)
+    arbiter.detection(heard(LIVING, -28.1, confidence=1.0, cutoff=0.80), 1.0)
+    decisions = by_camera(arbiter.detection(heard(KITCHEN, -23.0, confidence=0.80, cutoff=0.80), 1.0))
+
+    assert decisions[KITCHEN].grant is True
+    assert decisions[KITCHEN].tie_break is None
 
 
 def test_the_confidence_weight_is_configurable():

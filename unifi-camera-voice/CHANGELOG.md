@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.6
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Cameras are now entered in plain fields on the Configuration tab (RTSP URL,
+  Protect name and Home Assistant name per camera) instead of a YAML list.
+- Camera 1 is the same Home Assistant device with or without other cameras.
+
 ## 0.1.5
 
 Test build from the multi-camera fork. Not an upstream release.

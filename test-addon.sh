@@ -168,52 +168,45 @@ EOF
             fail "ESPHome device identity changed after restart: ${FIRST_DEVICE_NAME} -> $(device_name '')"
         printf 'Single-camera smoke and restart tests passed.\n'
 
-        # Phase 2: switch the same installation to two cameras.
+        # Phase 2: add a second camera to the same installation.
         cat >"$DATA_DIR/options.json" <<'EOF'
 {
-  "rtsp_url": "",
-  "protect_camera": "",
+  "rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret",
+  "protect_camera": "Test Camera",
+  "client_name": "test-satellite",
+  "camera_2_rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret-2",
+  "camera_2_protect_camera": "Test Camera 2",
+  "camera_2_name": "",
   "protect_controller": "127.0.0.1:8443",
   "protect_username": "test-user",
   "protect_password": "smoke-test-secret",
   "verify_tls": false,
-  "client_name": "test-satellite",
   "mic_rate": 16000,
-  "debug_logging": false,
-  "cameras": [
-    {
-      "id": "living_room",
-      "name": "Living Room Test",
-      "rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret-1",
-      "protect_camera": "Test Camera 1"
-    },
-    {
-      "id": "kitchen",
-      "name": "Kitchen Test",
-      "rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret-2",
-      "protect_camera": "Test Camera 2"
-    }
-  ],
-  "arbitration": {}
+  "debug_logging": false
 }
 EOF
 
         start_container
         wait_for_logs "two-camera startup" \
             '2 virtual microphones are ready' \
-            '[living_room] .*Server started (host=0.0.0.0, port=6053)' \
-            '[kitchen] .*Server started (host=0.0.0.0, port=6063)' \
-            '[living_room] .*Device name: lva-' \
-            '[kitchen] .*Device name: lva-' \
+            '[camera_1] .*Server started (host=0.0.0.0, port=6053)' \
+            '[camera_2] .*Server started (host=0.0.0.0, port=6063)' \
+            '[camera_1] .*Device name: lva-' \
+            '[camera_2] .*Device name: lva-' \
             'Starting UniFi Protect speaker talkback bridge'
         assert_no_secrets
-        LIVING_DEVICE_NAME="$(device_name living_room)"
-        KITCHEN_DEVICE_NAME="$(device_name kitchen)"
+        CAMERA_1_DEVICE_NAME="$(device_name camera_1)"
+        CAMERA_2_DEVICE_NAME="$(device_name camera_2)"
 
-        [[ "$LIVING_DEVICE_NAME" == "$FIRST_DEVICE_NAME" ]] ||
-            fail "The first camera did not keep the single-camera identity: ${FIRST_DEVICE_NAME} -> ${LIVING_DEVICE_NAME}"
-        [[ -n "$KITCHEN_DEVICE_NAME" && "$KITCHEN_DEVICE_NAME" != "$LIVING_DEVICE_NAME" ]] ||
+        [[ "$CAMERA_1_DEVICE_NAME" == "$FIRST_DEVICE_NAME" ]] ||
+            fail "Camera 1 did not keep its identity when camera 2 was added: ${FIRST_DEVICE_NAME} -> ${CAMERA_1_DEVICE_NAME}"
+        [[ -n "$CAMERA_2_DEVICE_NAME" && "$CAMERA_2_DEVICE_NAME" != "$CAMERA_1_DEVICE_NAME" ]] ||
             fail 'The two cameras do not have distinct ESPHome device names.'
+
+        # With no name given, each satellite is named after its Protect camera.
+        wait_for_logs "two-camera naming" \
+            'Camera 2 (Test Camera 2): ESPHome port 6063' \
+            'Starting Linux Voice Assistant as Test Camera 2.'
 
         # Each assistant must be recording from its own virtual microphone.
         MIC_READERS=0
@@ -230,10 +223,10 @@ EOF
 
         start_container
         wait_for_logs "two-camera restart" \
-            '[living_room] .*Device name: lva-' \
-            '[kitchen] .*Device name: lva-'
-        [[ "$(device_name living_room)" == "$LIVING_DEVICE_NAME" &&
-           "$(device_name kitchen)" == "$KITCHEN_DEVICE_NAME" ]] ||
+            '[camera_1] .*Device name: lva-' \
+            '[camera_2] .*Device name: lva-'
+        [[ "$(device_name camera_1)" == "$CAMERA_1_DEVICE_NAME" &&
+           "$(device_name camera_2)" == "$CAMERA_2_DEVICE_NAME" ]] ||
             fail 'A camera changed its ESPHome device identity after restart.'
 
         printf 'Two-camera smoke, identity and restart tests passed.\n'

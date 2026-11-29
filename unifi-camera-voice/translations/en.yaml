@@ -1,51 +1,185 @@
 configuration:
   rtsp_url:
-    name: Camera RTSP(S) URL
-    description: Single camera only. Complete RTSP or RTSPS stream URL copied from UniFi Protect. Leave empty when using the camera list.
+    name: "Camera 1: RTSP(S) URL"
+    description: >-
+      Complete RTSP or RTSPS stream URL copied from UniFi Protect for the
+      first camera. The lowest resolution is fine; only the audio is used.
   protect_camera:
-    name: Protect camera name
-    description: Single camera only. Exact display name of the camera in UniFi Protect. Leave empty when using the camera list.
-  protect_controller:
-    name: Protect controller
-    description: Controller hostname or IP, with an optional HTTPS port.
-  protect_username:
-    name: Protect username
-    description: Dedicated local UniFi OS username with Protect Full Management.
-  protect_password:
-    name: Protect password
-    description: Password for the dedicated local UniFi OS account.
-  verify_tls:
-    name: Verify controller TLS
-    description: Verify the Protect controller certificate against trusted CAs.
+    name: "Camera 1: name in UniFi Protect"
+    description: >-
+      Exact display name of the first camera in UniFi Protect.
   client_name:
-    name: Assist satellite name
-    description: Single camera only. Device name advertised by Linux Voice Assistant.
-  cameras:
-    name: Cameras
+    name: "Camera 1: name in Home Assistant"
     description: >-
-      Several cameras, each its own Assist satellite. One entry per camera with
-      id (a short permanent label such as living_room), name (shown in Home
-      Assistant), rtsp_url and protect_camera. Optional: group and
-      gain_offset_db. Up to four. Leave empty to use the single camera fields.
-  wake_model:
-    name: Default wake word model
-    description: Wake word a new satellite starts with, for example hey_jarvis. It can be changed per satellite in Home Assistant.
-  arbitration:
-    name: Closest camera answers
+      Name of the first camera's Assist satellite. With more than one camera,
+      leave the default to use the camera's Protect name.
+  camera_2_rtsp_url:
+    name: "Camera 2: RTSP(S) URL"
     description: >-
-      Settings for choosing which camera answers when several hear the wake
-      word: enabled, window_ms, tie_margin_db, confidence_weight_db,
-      energy_window_ms, echo_tail_ms, presence, presence_hold_s, log_decisions.
-      Leave empty for the defaults.
+      Complete RTSP or RTSPS stream URL copied from UniFi Protect for the
+      second camera. Leave empty if you have one camera.
+  camera_2_protect_camera:
+    name: "Camera 2: name in UniFi Protect"
+    description: >-
+      Exact display name of the second camera in UniFi Protect.
+  camera_2_name:
+    name: "Camera 2: name in Home Assistant"
+    description: >-
+      Optional name of the second camera's Assist satellite. Leave empty to
+      use its Protect name.
+  camera_3_rtsp_url:
+    name: "Camera 3: RTSP(S) URL"
+    description: >-
+      Complete RTSP or RTSPS stream URL copied from UniFi Protect for the
+      third camera. Leave empty if you have no third camera.
+  camera_3_protect_camera:
+    name: "Camera 3: name in UniFi Protect"
+    description: >-
+      Exact display name of the third camera in UniFi Protect.
+  camera_3_name:
+    name: "Camera 3: name in Home Assistant"
+    description: >-
+      Optional name of the third camera's Assist satellite. Leave empty to use
+      its Protect name.
+  camera_4_rtsp_url:
+    name: "Camera 4: RTSP(S) URL"
+    description: >-
+      Complete RTSP or RTSPS stream URL copied from UniFi Protect for the
+      fourth camera. Leave empty if you have no fourth camera.
+  camera_4_protect_camera:
+    name: "Camera 4: name in UniFi Protect"
+    description: >-
+      Exact display name of the fourth camera in UniFi Protect.
+  camera_4_name:
+    name: "Camera 4: name in Home Assistant"
+    description: >-
+      Optional name of the fourth camera's Assist satellite. Leave empty to
+      use its Protect name.
+  protect_controller:
+    name: "Protect controller"
+    description: >-
+      Controller hostname or IP, with an optional HTTPS port. Shared by all
+      cameras.
+  protect_username:
+    name: "Protect username"
+    description: >-
+      Dedicated local UniFi OS username with Protect Full Management for every
+      camera above.
+  protect_password:
+    name: "Protect password"
+    description: >-
+      Password for the dedicated local UniFi OS account.
+  verify_tls:
+    name: "Verify controller TLS"
+    description: >-
+      Verify the Protect controller certificate against trusted CAs.
   mic_rate:
-    name: Microphone sample rate
-    description: Audio sample rate sent to Linux Voice Assistant. Keep 16000 unless required otherwise.
+    name: "Microphone sample rate"
+    description: >-
+      Audio sample rate sent to Linux Voice Assistant. Keep 16000 unless
+      required otherwise.
   debug_logging:
-    name: Debug logging
-    description: Enable verbose Linux Voice Assistant diagnostics.
+    name: "Debug logging"
+    description: >-
+      Enable verbose Linux Voice Assistant diagnostics.
+  wake_model:
+    name: "Default wake word model"
+    description: >-
+      Wake word a new satellite starts with, for example hey_jarvis. It can be
+      changed per satellite in Home Assistant.
+  camera_1_group:
+    name: "Camera 1: group"
+    description: >-
+      Advanced. Cameras that can hear each other belong in the same group.
+      Leave empty to put all cameras in one group.
+  camera_2_group:
+    name: "Camera 2: group"
+    description: >-
+      Advanced. Cameras that can hear each other belong in the same group.
+      Leave empty to put all cameras in one group.
+  camera_3_group:
+    name: "Camera 3: group"
+    description: >-
+      Advanced. Cameras that can hear each other belong in the same group.
+      Leave empty to put all cameras in one group.
+  camera_4_group:
+    name: "Camera 4: group"
+    description: >-
+      Advanced. Cameras that can hear each other belong in the same group.
+      Leave empty to put all cameras in one group.
+  camera_1_gain_offset_db:
+    name: "Camera 1: loudness calibration (dB)"
+    description: >-
+      Advanced. Between -24 and 24, added to this camera's loudness when
+      cameras are compared. Leave empty for 0.
+  camera_2_gain_offset_db:
+    name: "Camera 2: loudness calibration (dB)"
+    description: >-
+      Advanced. Between -24 and 24, added to this camera's loudness when
+      cameras are compared. Leave empty for 0.
+  camera_3_gain_offset_db:
+    name: "Camera 3: loudness calibration (dB)"
+    description: >-
+      Advanced. Between -24 and 24, added to this camera's loudness when
+      cameras are compared. Leave empty for 0.
+  camera_4_gain_offset_db:
+    name: "Camera 4: loudness calibration (dB)"
+    description: >-
+      Advanced. Between -24 and 24, added to this camera's loudness when
+      cameras are compared. Leave empty for 0.
+  arbitration_enabled:
+    name: "Closest camera answers"
+    description: >-
+      Advanced. When several cameras in a group hear the wake word, only the
+      best-placed one answers. On by default when two or more cameras share a
+      group. Takes effect once closest-camera selection is released.
+  arbitration_window_ms:
+    name: "Closest camera: wait (ms)"
+    description: >-
+      Advanced. How long to wait for other cameras after the first one hears
+      the wake word. Default 250. Takes effect once closest-camera selection
+      is released.
+  arbitration_tie_margin_db:
+    name: "Closest camera: tie margin (dB)"
+    description: >-
+      Advanced. Scores closer than this count as a tie. Default 3. Takes
+      effect once closest-camera selection is released.
+  arbitration_confidence_weight_db:
+    name: "Closest camera: confidence weight (dB)"
+    description: >-
+      Advanced. How much a fully confident wake-word detection is worth
+      compared with loudness. Default 6. Takes effect once closest-camera
+      selection is released.
+  arbitration_energy_window_ms:
+    name: "Closest camera: loudness window (ms)"
+    description: >-
+      Advanced. How much audio before the detection is measured. Default 1000.
+      Takes effect once closest-camera selection is released.
+  arbitration_echo_tail_ms:
+    name: "Closest camera: quiet time after a reply (ms)"
+    description: >-
+      Advanced. How long all cameras in a group ignore the wake word after one
+      of them finishes speaking. Default 3000. Takes effect once
+      closest-camera selection is released.
+  arbitration_presence:
+    name: "Closest camera: tie-break"
+    description: >-
+      Advanced. Use UniFi Protect person detection to break ties (protect), or
+      nothing (none). Default protect. Takes effect once closest-camera
+      selection is released.
+  arbitration_presence_hold_s:
+    name: "Closest camera: person seen within (s)"
+    description: >-
+      Advanced. A person detected this recently counts as present. Default 10.
+      Takes effect once closest-camera selection is released.
+  arbitration_log_decisions:
+    name: "Closest camera: log decisions"
+    description: >-
+      Advanced. Write one log line per decision, for calibration. Default on.
+      Takes effect once closest-camera selection is released.
 network:
-  6053/tcp: ESPHome API (first camera)
-  6055/tcp: Linux Voice Assistant peripheral API (first camera)
-  6063/tcp: ESPHome API (second camera)
-  6073/tcp: ESPHome API (third camera)
-  6083/tcp: ESPHome API (fourth camera)
+  6053/tcp: ESPHome API (camera 1)
+  6055/tcp: Linux Voice Assistant peripheral API (camera 1)
+  6063/tcp: ESPHome API (camera 2)
+  6073/tcp: ESPHome API (camera 3)
+  6083/tcp: ESPHome API (camera 4)

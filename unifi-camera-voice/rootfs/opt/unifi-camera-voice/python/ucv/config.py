@@ -1,11 +1,16 @@
 """Turn the add-on's options into a validated description of the cameras to run.
 
-The same code path serves both shapes of configuration:
+Cameras are configured in numbered slots made of plain fields, so the Home
+Assistant form needs no YAML:
 
-* legacy single camera: `rtsp_url`, `protect_camera` and `client_name` at the
-  top level, `cameras` empty. The result keeps the historical PulseAudio names,
-  ports and data paths so an existing installation behaves exactly as before.
-* multi camera: a `cameras` list, each entry keyed by a stable `id`.
+* slot 1 is the original single-camera keys: `rtsp_url`, `protect_camera`
+  and `client_name`;
+* slots 2 to 4 are `camera_N_rtsp_url`, `camera_N_protect_camera` and
+  `camera_N_name`.
+
+A slot is in use when its RTSP URL or Protect camera name is filled in. With
+only slot 1 in use the result keeps the historical PulseAudio names, so an
+existing single-camera installation behaves exactly as before.
 
 Nothing here touches the filesystem or the network, and error messages never
 include option values, because several of them are secrets.
@@ -18,13 +23,19 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 MAX_CAMERAS = 4
-LEGACY_CAMERA_ID = "default"
 DEFAULT_GROUP = "default"
 DEFAULT_CLIENT_NAME = "unifi-camera-satellite"
 
-_ID_PATTERN = re.compile(r"[a-z0-9_]{1,24}")
 _RTSP_PATTERN = re.compile(r"rtsps?://\S+/\S+")
-_LEGACY_CAMERA_KEYS = ("rtsp_url", "protect_camera")
+
+
+def slot_keys(slot: int) -> Dict[str, str]:
+    """The option keys that describe one camera slot."""
+    prefix = f"camera_{slot}_"
+    keys = {field: prefix + field for field in ("rtsp_url", "protect_camera", "name", "group", "gain_offset_db")}
+    if slot == 1:
+        keys.update(rtsp_url="rtsp_url", protect_camera="protect_camera", name="client_name")
+    return keys
 
 
 class ConfigError(ValueError):
@@ -33,6 +44,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Camera:
+    slot: int
     id: str
     name: str
     rtsp_url: str
@@ -87,18 +99,8 @@ def load(options: Mapping[str, Any]) -> Config:
     if not isinstance(options, Mapping):
         raise ConfigError("The add-on configuration is not an object.")
 
-    raw_cameras = options.get("cameras") or []
-    if not isinstance(raw_cameras, list):
-        raise ConfigError("'cameras' must be a list.")
-
-    legacy = not raw_cameras
-    if legacy:
-        cameras = (_legacy_camera(options),)
-    else:
-        for key in _LEGACY_CAMERA_KEYS:
-            if _text(options.get(key)):
-                raise ConfigError(f"'{key}' is set at the top level and 'cameras' is also filled in. Move it into a 'cameras' entry and clear the top-level value.")
-        cameras = _camera_list(raw_cameras)
+    cameras = _cameras(options)
+    legacy = [camera.slot for camera in cameras] == [1]
 
     mic_rate = options.get("mic_rate", 16000)
     if isinstance(mic_rate, bool) or not isinstance(mic_rate, int) or not 8000 <= mic_rate <= 48000:
@@ -107,7 +109,7 @@ def load(options: Mapping[str, Any]) -> Config:
     return Config(
         legacy=legacy,
         cameras=cameras,
-        arbitration=_arbitration(options.get("arbitration"), cameras),
+        arbitration=_arbitration(options, cameras),
         protect_controller=_required(options, "protect_controller", "Protect controller"),
         protect_username=_required(options, "protect_username", "Protect username"),
         protect_password=_required(options, "protect_password", "Protect password"),
@@ -160,78 +162,65 @@ def _boolean(value: Any, key: str) -> bool:
     return value
 
 
-def _rtsp_url(value: Any, where: str) -> str:
-    url = _text(value)
-    if not url:
-        raise ConfigError(f"{where}: the RTSP(S) URL is required.")
-    if not _RTSP_PATTERN.fullmatch(url):
-        raise ConfigError(f"{where}: the RTSP(S) URL must begin with rtsp:// or rtsps:// and include a stream path.")
-    return url
+def _cameras(options: Mapping[str, Any]) -> Tuple[Camera, ...]:
+    slots: List[Tuple[int, str, str]] = []
+    for slot in range(1, MAX_CAMERAS + 1):
+        keys = slot_keys(slot)
+        url = _text(options.get(keys["rtsp_url"]))
+        protect_camera = _text(options.get(keys["protect_camera"]))
+        if not url and not protect_camera:
+            continue
 
-
-def _legacy_camera(options: Mapping[str, Any]) -> Camera:
-    protect_camera = _text(options.get("protect_camera"))
-    if not protect_camera:
-        raise ConfigError("Protect camera name is required. Configure it on the add-on Configuration tab.")
-
-    return Camera(
-        id=LEGACY_CAMERA_ID,
-        name=_text(options.get("client_name")) or DEFAULT_CLIENT_NAME,
-        rtsp_url=_rtsp_url(options.get("rtsp_url"), "Camera"),
-        protect_camera=protect_camera,
-        group=DEFAULT_GROUP,
-        gain_offset_db=0.0,
-        mic_source="camera_mic",
-        out_sink="lva_out",
-    )
-
-
-def _camera_list(raw_cameras: List[Any]) -> Tuple[Camera, ...]:
-    if len(raw_cameras) > MAX_CAMERAS:
-        raise ConfigError(f"At most {MAX_CAMERAS} cameras are supported; {len(raw_cameras)} are configured.")
-
-    cameras: List[Camera] = []
-    seen_ids: Dict[str, int] = {}
-    seen_protect: Dict[str, str] = {}
-    seen_names: Dict[str, str] = {}
-
-    for position, raw in enumerate(raw_cameras, start=1):
-        where = f"Camera {position}"
-        if not isinstance(raw, Mapping):
-            raise ConfigError(f"{where}: each camera must be an object with id, name, rtsp_url and protect_camera.")
-
-        camera_id = _text(raw.get("id"))
-        if not _ID_PATTERN.fullmatch(camera_id):
-            raise ConfigError(f"{where}: 'id' must be 1 to 24 characters of lowercase letters, digits or underscores.")
-        if camera_id in seen_ids:
-            raise ConfigError(f"{where}: id '{camera_id}' is already used by camera {seen_ids[camera_id]}.")
-        seen_ids[camera_id] = position
-        where = f"Camera '{camera_id}'"
-
-        name = _text(raw.get("name"))
-        if not name:
-            raise ConfigError(f"{where}: 'name' is required.")
-        if name.lower() in seen_names:
-            raise ConfigError(f"{where}: its name is already used by camera '{seen_names[name.lower()]}'.")
-        seen_names[name.lower()] = camera_id
-
-        protect_camera = _text(raw.get("protect_camera"))
+        if not url:
+            raise ConfigError(f"Camera {slot}: the RTSP(S) URL is required.")
+        if not _RTSP_PATTERN.fullmatch(url):
+            raise ConfigError(f"Camera {slot}: the RTSP(S) URL must begin with rtsp:// or rtsps:// and include a stream path.")
         if not protect_camera:
-            raise ConfigError(f"{where}: 'protect_camera' is required.")
-        if protect_camera.lower() in seen_protect:
-            raise ConfigError(f"{where}: it points at the same Protect camera as '{seen_protect[protect_camera.lower()]}'.")
-        seen_protect[protect_camera.lower()] = camera_id
+            raise ConfigError(f"Camera {slot}: the Protect camera name is required.")
+        slots.append((slot, url, protect_camera))
 
+    if not slots:
+        raise ConfigError("No camera is configured. Fill in the Camera 1 RTSP(S) URL and Protect camera name on the add-on Configuration tab.")
+
+    legacy = [slot for slot, _, _ in slots] == [1]
+    cameras: List[Camera] = []
+    seen_urls: Dict[str, int] = {}
+    seen_protect: Dict[str, int] = {}
+    seen_names: Dict[str, int] = {}
+
+    for slot, url, protect_camera in slots:
+        keys = slot_keys(slot)
+
+        if url in seen_urls:
+            raise ConfigError(f"Camera {slot}: it has the same RTSP(S) URL as camera {seen_urls[url]}.")
+        seen_urls[url] = slot
+
+        if protect_camera.lower() in seen_protect:
+            raise ConfigError(f"Camera {slot}: it has the same Protect camera name as camera {seen_protect[protect_camera.lower()]}.")
+        seen_protect[protect_camera.lower()] = slot
+
+        name = _text(options.get(keys["name"]))
+        if legacy:
+            name = name or DEFAULT_CLIENT_NAME
+        elif not name or name == DEFAULT_CLIENT_NAME:
+            # Several satellites need telling apart: fall back to the Protect name.
+            name = protect_camera
+        if name.lower() in seen_names:
+            raise ConfigError(f"Camera {slot}: its Home Assistant name is already used by camera {seen_names[name.lower()]}.")
+        seen_names[name.lower()] = slot
+
+        camera_id = f"camera_{slot}"
         cameras.append(
             Camera(
+                slot=slot,
                 id=camera_id,
                 name=name,
-                rtsp_url=_rtsp_url(raw.get("rtsp_url"), where),
+                rtsp_url=url,
                 protect_camera=protect_camera,
-                group=_text(raw.get("group")) or DEFAULT_GROUP,
-                gain_offset_db=_number(raw.get("gain_offset_db"), float, 0.0, -24.0, 24.0, f"{where}: 'gain_offset_db'"),
-                mic_source=f"ucv_{camera_id}_mic",
-                out_sink=f"ucv_{camera_id}_out",
+                group=_text(options.get(keys["group"])) or DEFAULT_GROUP,
+                gain_offset_db=_number(options.get(keys["gain_offset_db"]), float, 0.0, -24.0, 24.0, f"Camera {slot}: the gain offset"),
+                mic_source="camera_mic" if legacy else f"ucv_{camera_id}_mic",
+                out_sink="lva_out" if legacy else f"ucv_{camera_id}_out",
             )
         )
 
@@ -250,11 +239,11 @@ def _number(value: Any, kind: type, default: Any, minimum: float, maximum: float
     return kind(value)
 
 
-def _arbitration(raw: Any, cameras: Tuple[Camera, ...]) -> Arbitration:
-    if raw is None:
-        raw = {}
-    if not isinstance(raw, Mapping):
-        raise ConfigError("'arbitration' must be an object.")
+def _arbitration(options: Mapping[str, Any], cameras: Tuple[Camera, ...]) -> Arbitration:
+    """Read the `arbitration_*` options."""
+
+    def option(key: str) -> Any:
+        return options.get(f"arbitration_{key}")
 
     # Arbitration only has something to decide when cameras can hear each other.
     group_sizes: Dict[str, int] = {}
@@ -262,20 +251,21 @@ def _arbitration(raw: Any, cameras: Tuple[Camera, ...]) -> Arbitration:
         group_sizes[camera.group] = group_sizes.get(camera.group, 0) + 1
     shared_group = any(size > 1 for size in group_sizes.values())
 
-    enabled = raw.get("enabled")
+    enabled = option("enabled")
     if enabled is None:
         enabled = shared_group
-    enabled = _boolean(enabled, "arbitration.enabled") and shared_group
+    enabled = _boolean(enabled, "arbitration_enabled") and shared_group
 
-    presence = _text(raw.get("presence")) or "protect"
+    presence = _text(option("presence")) or "protect"
     if presence not in _PRESENCE_SOURCES:
-        raise ConfigError("'arbitration.presence' must be 'protect' or 'none'.")
+        raise ConfigError("'arbitration_presence' must be 'protect' or 'none'.")
 
-    numbers = {key: _number(raw.get(key), kind, default, minimum, maximum, f"'arbitration.{key}'") for key, kind, default, minimum, maximum in _ARBITRATION_NUMBERS}
+    log_decisions = option("log_decisions")
+    numbers = {key: _number(option(key), kind, default, minimum, maximum, f"'arbitration_{key}'") for key, kind, default, minimum, maximum in _ARBITRATION_NUMBERS}
 
     return Arbitration(
         enabled=enabled,
         presence=presence,
-        log_decisions=_boolean(raw.get("log_decisions", True), "arbitration.log_decisions"),
+        log_decisions=True if log_decisions is None else _boolean(log_decisions, "arbitration_log_decisions"),
         **numbers,
     )

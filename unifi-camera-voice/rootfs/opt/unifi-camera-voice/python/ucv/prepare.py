@@ -39,11 +39,11 @@ def prepare(options_path: Path, runtime_dir: Path, data_dir: Path, detect_mac: C
         raise config_module.ConfigError("Home Assistant add-on configuration is unavailable or not valid JSON.") from error
 
     config = config_module.load(options)
-    identities = identity_module.assign([camera.id for camera in config.cameras], data_dir / "lva", config.legacy, detect_mac)
+    identities = identity_module.assign([camera.slot for camera in config.cameras], data_dir / "lva", detect_mac)
 
     document = config_module.runtime_document(config)
     for camera in document["cameras"]:
-        camera.update(vars(identities[camera["id"]]))
+        camera.update(vars(identities[camera["slot"]]))
 
     _write_private(runtime_dir / "config.json", document)
     _write_private(data_dir / "ufp.json", config_module.credentials_document(config))
@@ -51,7 +51,7 @@ def prepare(options_path: Path, runtime_dir: Path, data_dir: Path, detect_mac: C
     if config.legacy:
         return []
 
-    lines = [f"Camera '{camera['id']}' ({camera['name']}): ESPHome port {camera['esphome_port']}" for camera in document["cameras"]]
+    lines = [f"Camera {camera['slot']} ({camera['name']}): ESPHome port {camera['esphome_port']}" for camera in document["cameras"]]
     if len(config.cameras) > 1:
         lines.append("Wake-word arbitration is not active in this version; each camera answers on its own.")
     return lines

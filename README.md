@@ -23,6 +23,9 @@ The repository can be installed directly as a custom Home Assistant app
 6. Create a Home Assistant voice assistant, then add the ESPHome integration
    using the Home Assistant host's LAN IP and port `6053`.
 
+The add-on can also run up to four cameras, each as its own Assist satellite;
+see [Multiple cameras](#multiple-cameras-add-on).
+
 The add-on combines the microphone bridge, Linux Voice Assistant, and speaker
 bridge in one container because Home Assistant OS apps cannot run a Compose
 stack. LVA downloads and configuration persist in the app's private data
@@ -31,12 +34,50 @@ directory and are included in Home Assistant backups.
 See the app's **Documentation** tab for the complete setup and credential
 requirements.
 
+### Multiple cameras (add-on)
+
+Leave the single-camera fields empty and list the cameras in the add-on's
+**Cameras** option:
+
+```yaml
+- id: living_room
+  name: Living Room Camera
+  rtsp_url: rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp
+  protect_camera: Camera Name 1
+- id: kitchen
+  name: Kitchen Camera
+  rtsp_url: rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_2?enableSrtp
+  protect_camera: Camera Name 2
+```
+
+- Each camera is a separate ESPHome device on its own port: `6053`, `6063`,
+  `6073`, `6083`. Add the ESPHome integration once per camera. The add-on log
+  prints each camera's port.
+- `id` is a permanent label that the camera's Home Assistant device is tied
+  to. Ports and devices do not change when the list is reordered or edited.
+- The first camera of an installation that used to be single-camera keeps the
+  existing Home Assistant device.
+- Every camera currently answers on its own; when several hear the wake word,
+  Home Assistant accepts whichever request arrives first. Selecting the
+  best-placed camera is in development. The design is in [BUILD.md](BUILD.md).
+
+The app's **Documentation** tab has the full field reference. The standalone
+Docker stack below remains single-camera.
+
 ### Test the add-on locally
 
-Run the isolated startup smoke test:
+Run the isolated startup smoke test, which starts the add-on with one camera
+and then with two:
 
 ```sh
 ./test-addon.sh
+```
+
+Run the unit tests for the configuration, identity and camera-selection logic
+(needs `pytest`, not Docker):
+
+```sh
+python3 -m pytest tests/
 ```
 
 To test with a real camera, copy and fill in the options template, then run:
@@ -47,8 +88,9 @@ chmod 600 options.json
 ./test-addon.sh --run options.json
 ```
 
-The real-camera test publishes ESPHome on host port `16053` and the peripheral
-API on `16055`, so it can run beside the standalone Compose stack. Override
+The real-camera test publishes ESPHome on host port `16053` (further cameras
+on `16063`, `16073` and `16083`) and the peripheral API on `16055`, so it can
+run beside the standalone Compose stack. Override
 them with `ADDON_ESPHOME_PORT` and `ADDON_PERIPHERAL_PORT`. Test data is
 temporary and removed when the container stops.
 
@@ -114,6 +156,7 @@ tested.
 | Device | Microphone | Speaker talkback | Status |
 |---|---|---|---|
 | UniFi Protect G4 Instant | Yes | Yes | Tested and supported |
+| UniFi AI 360 | Yes | Yes | Tested as a single camera |
 
 Other UniFi Protect cameras are currently unverified. A camera must provide an
 audio-enabled RTSP(S) stream and report speaker talkback support through the
@@ -444,6 +487,9 @@ better built-in echo handling.
 
 - `repository.yaml` - Home Assistant custom app repository metadata
 - `unifi-camera-voice/` - installable Home Assistant OS app
+- `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` - multi-camera
+  configuration, per-camera identity, and camera-selection logic
+- `tests/` - unit tests for `ucv/`
 - `test-addon.sh` - local image build, smoke test, and real-camera test runner
 - `start.sh` - safe first-run configuration, update/start, and health waiting
 - `docker-compose.yml` - LVA, bridge services, health checks, and named volumes

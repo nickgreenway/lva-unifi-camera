@@ -47,33 +47,24 @@ requirements.
 
 ### Multiple cameras (add-on)
 
-Leave the single-camera fields empty and list the cameras in the add-on's
-**Cameras** option:
+The app's **Configuration** tab has a set of plain fields per camera: RTSP(S)
+URL, name in UniFi Protect, and name in Home Assistant. Fill in **Camera 2**
+to add a second camera. Camera 3 and Camera 4 appear when **Show unused
+optional configuration options** is switched on. No YAML is involved.
 
-```yaml
-- id: living_room
-  name: Living Room Camera
-  rtsp_url: rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp
-  protect_camera: Camera Name 1
-- id: kitchen
-  name: Kitchen Camera
-  rtsp_url: rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_2?enableSrtp
-  protect_camera: Camera Name 2
-```
-
-- Each camera is a separate ESPHome device on its own port: `6053`, `6063`,
-  `6073`, `6083`. Add the ESPHome integration once per camera. The add-on log
-  prints each camera's port.
-- `id` is a permanent label that the camera's Home Assistant device is tied
-  to. Ports and devices do not change when the list is reordered or edited.
-- The first camera of an installation that used to be single-camera keeps the
-  existing Home Assistant device.
+- Each camera is a separate ESPHome device on its own port: `6053` for
+  Camera 1, then `6063`, `6073` and `6083`. Add the ESPHome integration once
+  per camera. The add-on log prints each camera's port.
+- Camera 1 is the same Home Assistant device whether or not other cameras are
+  filled in, so adding a camera never disturbs an existing setup.
+- A satellite is tied to the position its camera is entered in. Keep each
+  camera in its position; URLs and names can change freely.
 - Every camera currently answers on its own; when several hear the wake word,
   Home Assistant accepts whichever request arrives first. Selecting the
   best-placed camera is in development. The design is in [BUILD.md](BUILD.md).
 
-The app's **Documentation** tab has the full field reference. The standalone
-Docker stack below remains single-camera.
+The app's **Documentation** tab has the full reference. The standalone Docker
+stack below remains single-camera.
 
 ### Test the add-on locally
 

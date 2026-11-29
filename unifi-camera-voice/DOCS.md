@@ -35,87 +35,83 @@ provide an audio-enabled RTSP(S) stream and speaker talkback through Protect.
 
 ## Configuration
 
-Configure all required values before starting:
+Everything is entered in ordinary fields on the **Configuration** tab; there
+is no YAML to edit.
 
-- **Camera RTSP(S) URL**: the complete URL copied from Protect.
-- **Protect camera name**: the camera's exact display name.
+For each camera:
+
+- **RTSP(S) URL**: the complete URL copied from Protect.
+- **Name in UniFi Protect**: the camera's exact display name. This is how the
+  add-on finds the camera's speaker.
+- **Name in Home Assistant**: what the Assist satellite is called.
+
+Shared by all cameras:
+
 - **Protect controller**: hostname/IP and optional port, such as
   `192.168.1.1` or `https://unifi.local:443`.
 - **Protect username/password**: the dedicated local account.
 - **Verify controller TLS**: leave disabled for the usual self-signed local
   certificate; enable only when the certificate is trusted by the container.
-- **Assist satellite name**: the device name shown in Home Assistant.
 - **Microphone sample rate**: keep `16000` for Linux Voice Assistant.
-
-For one camera, fill in the fields above and leave **Cameras** empty. For
-several, see the next section.
 
 ## Multiple cameras
 
-Leave **Camera RTSP(S) URL** and **Protect camera name** empty and list the
-cameras in the **Cameras** field instead. The controller, username and
-password are shared by all of them, so the local account needs Full
-Management for every listed camera.
+Up to four cameras can run at once, each as its own Assist satellite. The
+form shows **Camera 1** and **Camera 2**. Fill in Camera 2's RTSP URL and
+Protect name to add a second camera, or leave them empty to run one. For a
+third and fourth camera, switch on **Show unused optional configuration
+options** to reveal the Camera 3 and Camera 4 fields.
 
-```yaml
-- id: living_room
-  name: Living Room Camera
-  rtsp_url: rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp
-  protect_camera: Camera Name 1
-- id: kitchen
-  name: Kitchen Camera
-  rtsp_url: rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_2?enableSrtp
-  protect_camera: Camera Name 2
-```
+The local Protect account needs Full Management for every camera you enter.
 
-| Field | Required | Meaning |
-|---|---|---|
-| `id` | Yes | A short permanent label: lowercase letters, digits and underscores, at most 24 characters. The camera's Home Assistant device is tied to it, so choose it once and do not change it. |
-| `name` | Yes | The satellite name shown in Home Assistant. Can be changed at any time. |
-| `rtsp_url` | Yes | The complete RTSP(S) URL copied from Protect for this camera. |
-| `protect_camera` | Yes | The camera's exact display name in Protect. |
-| `group` | No | Cameras that can hear each other belong in the same group. Defaults to one shared group. |
-| `gain_offset_db` | No | Calibration between -24 and 24 added to this camera's loudness when cameras are compared. Defaults to 0. |
+**Names.** A camera's Home Assistant name is optional. If you leave Camera 2's
+name empty, or leave Camera 1's at its default while using more than one
+camera, the satellite takes the camera's Protect name.
 
-Up to four cameras are supported. Each one gets its own ESPHome port, assigned
-the first time it is seen and kept from then on:
+**Ports.** Each camera has its own ESPHome port, fixed by its position:
 
 | Camera | ESPHome port |
 |---|---|
-| First | `6053` |
-| Second | `6063` |
-| Third | `6073` |
-| Fourth | `6083` |
+| Camera 1 | `6053` |
+| Camera 2 | `6063` |
+| Camera 3 | `6073` |
+| Camera 4 | `6083` |
 
-The add-on log prints the port of every camera when it starts, for example
-`Camera 'kitchen' (Kitchen Camera): ESPHome port 6063`. Reordering the list,
-renaming a camera or adding another never moves an existing camera to a
-different port or device. Removing a camera frees its port for the next new
-one.
+The add-on log also prints them at start, for example
+`Camera 2 (Kitchen Camera): ESPHome port 6063`.
 
-**Default wake word model** (`wake_model`) sets the wake word a new satellite
-starts with, for example `hey_jarvis`. It can still be changed per satellite
-in Home Assistant.
+**Keep each camera in its position.** Home Assistant ties a satellite to the
+position it was entered in, not to the URL. You can change a camera's URL or
+names freely, but if you move a camera's details from Camera 2 to Camera 3 it
+becomes a new device in Home Assistant. Camera 1 is the same device whether
+or not other cameras are filled in, so adding a second camera never disturbs
+an existing single-camera setup.
 
 ### Which camera answers
 
 In this version every camera listens and answers on its own. When several
 hear the same wake word, Home Assistant accepts the first request it receives
 and rejects the others, so one camera replies, but not necessarily the
-closest. Choosing the best-placed camera is in development; the
-**Closest camera answers** (`arbitration`) settings are accepted now and take
-effect once it is released.
+closest. Choosing the best-placed camera is in development. Its settings
+(the **Closest camera** options under the unused optional options) are
+accepted now and take effect once it is released.
 
 Cameras in the same space can hear each other's replies. If one camera wakes
 on another's speech, lower the speaker volume of the satellites in Home
 Assistant.
 
-### Moving from one camera to several
+### Advanced options
 
-Clear the single-camera fields and add the cameras to the list. The first
-camera in the list takes over the existing Home Assistant device, including
-its area, assistant and automations. Every other camera appears as a new
-device.
+These are hidden until you switch on **Show unused optional configuration
+options**, and none is needed for a normal setup:
+
+- **Default wake word model**: the wake word a new satellite starts with, for
+  example `hey_jarvis`. It can still be changed per satellite in Home
+  Assistant.
+- **Camera N: group**: cameras that can hear each other belong in the same
+  group. By default all cameras share one.
+- **Camera N: loudness calibration (dB)**: between -24 and 24, added to that
+  camera's loudness when cameras are compared.
 
 Configuration and downloaded LVA state are stored in the add-on's private
 `/data` directory and are included in Home Assistant backups.
@@ -164,16 +160,16 @@ The log should show, in order:
 2. Linux Voice Assistant starting; and
 3. the speaker bridge connecting to the named camera.
 
-With several cameras, each assistant's lines begin with the camera's id in
-brackets, such as `[kitchen]`, and the bridges name the camera they are
+With several cameras, each assistant's lines begin with its camera in
+brackets, such as `[camera_2]`, and the bridges name the camera they are
 reporting on.
 
 ### The add-on stops with a configuration error
 
-The log names the problem and the camera it concerns, for example a missing
-field, an `id` used twice, or the single-camera fields being filled in
-together with the camera list. Correct it on the **Configuration** tab and
-start the add-on again.
+The log names the problem and the camera it concerns, for example
+`Camera 2: the Protect camera name is required` when only one of a camera's
+two required fields is filled in, or a note that two cameras were given the
+same URL. Correct it on the **Configuration** tab and start the add-on again.
 
 If the camera is not found or talkback is unauthorized, verify the exact camera
 name, use a local (not cloud/SSO) account, and confirm Protect Full Management.

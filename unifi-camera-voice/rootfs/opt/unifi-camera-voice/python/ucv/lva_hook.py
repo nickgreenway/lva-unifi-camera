@@ -14,6 +14,9 @@ LVA has no extension point for any of this, so the hook wraps four methods of
 * `handle_voice_event`: notice pipeline progress, for the watchdog that
   resets an assistant stuck in "listening".
 
+It also wraps the `play` method of LVA's two player classes, so that an
+announcement made of several files plays reliably (see `ucv/media.py`).
+
 Two rules shape every line here:
 
 1. Fail open. If the hook cannot be installed, the service cannot be reached
@@ -28,6 +31,7 @@ its satellite module.
 
 from __future__ import annotations
 
+import importlib
 import importlib.abc
 import importlib.util
 import json
@@ -42,6 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Mapping, Optional
 
+from . import media
 from .scoring import EnergyWindow
 
 TARGET_MODULE = "linux_voice_assistant.satellite"
@@ -299,7 +304,19 @@ class Hook:
             f"replies play on {self.settings.out_sink or 'the default output'}.",
             flush=True,
         )
+        if self._install_media():
+            print(f"Announcement files for {self.settings.label} are fetched ahead of playback.", flush=True)
         return True
+
+    def _install_media(self) -> bool:
+        """Wrap LVA's players so multi-file announcements play reliably (see ucv/media.py)."""
+        try:
+            media_player = importlib.import_module("linux_voice_assistant.mpv_player").MpvMediaPlayer
+            lib_player = importlib.import_module("linux_voice_assistant.player.libmpv").LibMpvPlayer
+            return media.install(media_player, lib_player, self.settings.label) is not None
+        except Exception:  # pylint: disable=broad-except
+            # A different LVA layout: announcements keep stock behaviour.
+            return False
 
     # ------------------------------------------------------------------
     # Wake word

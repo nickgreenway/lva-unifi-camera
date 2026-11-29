@@ -235,6 +235,15 @@ EOF
         docker exec "$CONTAINER_ID" /app/.venv/bin/python /tmp/arbitration_probe.py ||
             fail 'The arbitration probe failed.'
 
+        # A two-file announcement (chime, then message) through LVA's real player.
+        wait_for_logs "announcement handling" \
+            'Announcement files for camera_1 (test-satellite) are fetched ahead of playback.'
+        docker cp "$ROOT_DIR/tests/container/playlist_probe.py" \
+            "$CONTAINER_ID:/tmp/playlist_probe.py" >/dev/null
+        docker exec -e PULSE_SERVER=unix:/run/pulse/native "$CONTAINER_ID" \
+            /app/.venv/bin/python /tmp/playlist_probe.py ||
+            fail 'The playlist probe failed.'
+
         start_container
         wait_for_logs "two-camera restart" \
             '[camera_1] .*Device name: lva-' \
@@ -243,7 +252,7 @@ EOF
            "$(device_name camera_2)" == "$CAMERA_2_DEVICE_NAME" ]] ||
             fail 'A camera changed its ESPHome device identity after restart.'
 
-        printf 'Two-camera smoke, identity, arbitration and restart tests passed.\n'
+        printf 'Two-camera smoke, identity, arbitration, announcement and restart tests passed.\n'
         exit 0
         ;;
     --run)

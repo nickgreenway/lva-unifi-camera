@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.4
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Run up to four cameras, each as its own Assist satellite, from a `cameras`
+  list. Cameras answer independently; choosing the closest one is not active
+  yet.
+- Update Linux Voice Assistant to 1.1.18.
+- Keep RTSP URLs out of the log when a stream cannot be opened.
+
 ## 0.1.3
 
 - Link to Home Assistant's local voice assistant setup guide and explain how to

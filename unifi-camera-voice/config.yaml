@@ -1,8 +1,8 @@
-name: UniFi Camera Voice Assistant
-version: "0.1.3"
+name: UniFi Camera Voice Assistant (multi-camera)
+version: "0.1.4"
 slug: unifi_camera_voice
 description: Turn a UniFi Protect camera into a Home Assistant Assist satellite
-url: https://github.com/BrandtWoolf/lva-unifi-camera
+url: https://github.com/nickgreenway/lva-unifi-camera
 stage: experimental
 arch:
   - amd64

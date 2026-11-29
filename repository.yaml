@@ -1,3 +1,3 @@
-name: UniFi Camera Voice Assistant
-url: https://github.com/BrandtWoolf/lva-unifi-camera
-maintainer: Brandt Woolf
+name: UniFi Camera Voice Assistant (multi-camera fork)
+url: https://github.com/nickgreenway/lva-unifi-camera
+maintainer: Nick Greenway (fork of Brandt Woolf's project)

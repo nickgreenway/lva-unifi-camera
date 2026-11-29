@@ -12,10 +12,11 @@ Home Assistant Assist satellite.
 > **This is a fork in development.** It is
 > [BrandtWoolf/lva-unifi-camera](https://github.com/BrandtWoolf/lva-unifi-camera)
 > plus support for several cameras in the Home Assistant app, on the
-> `multi-camera-arbitration` branch. Several cameras run today as separate
-> satellites. Having only the closest camera answer is designed in
-> [BUILD.md](BUILD.md) and not finished. For a stable single-camera setup, use
-> the original project.
+> `multi-camera-arbitration` branch. Several cameras run as separate
+> satellites and only the one that heard the wake word best answers. It is
+> new and lightly tested; the design and what remains are in
+> [BUILD.md](BUILD.md). For a stable single-camera setup, use the original
+> project.
 
 ## Home Assistant OS add-on
 
@@ -59,9 +60,14 @@ optional configuration options** is switched on. No YAML is involved.
   filled in, so adding a camera never disturbs an existing setup.
 - A satellite is tied to the position its camera is entered in. Keep each
   camera in its position; URLs and names can change freely.
-- Every camera currently answers on its own; when several hear the wake word,
-  Home Assistant accepts whichever request arrives first. Selecting the
-  best-placed camera is in development. The design is in [BUILD.md](BUILD.md).
+- When several cameras hear the wake word, the one that heard it best
+  answers and the others stay quiet. A conversation belongs to the camera
+  that started it: while it is listening, thinking, speaking or waiting for a
+  follow-up, the other cameras ignore the wake word.
+- A camera stuck in "listening" with no progress from Home Assistant is reset
+  after 15 seconds.
+- Every decision, every playback and its camera are written to the add-on
+  log, so the behaviour can be tuned. The design is in [BUILD.md](BUILD.md).
 
 The app's **Documentation** tab has the full reference. The standalone Docker
 stack below remains single-camera.

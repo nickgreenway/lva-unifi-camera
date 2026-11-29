@@ -89,16 +89,89 @@ an existing single-camera setup.
 
 ### Which camera answers
 
-In this version every camera listens and answers on its own. When several
-hear the same wake word, Home Assistant accepts the first request it receives
-and rejects the others, so one camera replies, but not necessarily the
-closest. Choosing the best-placed camera is in development. Its settings
-(the **Closest camera** options under the unused optional options) are
-accepted now and take effect once it is released.
+When two or more cameras share a space, only one of them answers.
 
-Cameras in the same space can hear each other's replies. If one camera wakes
-on another's speech, lower the speaker volume of the satellites in Home
-Assistant.
+1. Every camera listens for the wake word.
+2. A camera that hears it reports how well it heard it: how loud the speech
+   was, plus how confident the wake-word detection was.
+3. The add-on waits a quarter of a second for other cameras to report, or
+   less if they all have.
+4. The camera with the best score plays the chime and takes the request. The
+   others do nothing and keep listening.
+
+**A conversation belongs to the camera that started it.** While any camera is
+listening, thinking, speaking, or waiting for your answer to a follow-up
+question, every other camera ignores the wake word, however clearly it hears
+it. They also stay quiet for three seconds after a reply ends, so a reply
+coming out of one camera's speaker cannot wake another.
+
+**A stuck listener is reset.** If a camera sits in "listening" for 15 seconds
+with no progress from Home Assistant (for example a stalled speech-to-text
+call), it is returned to idle and the log says so. This also frees the other
+cameras.
+
+If anything in this mechanism fails, each camera simply answers on its own
+again, as if it were the only one. It never stops the cameras from answering.
+
+One thing is not connected yet: breaking a near-tie by which camera sees a
+person. Until then a near-tie goes to the higher score.
+
+### Reading the log
+
+Every decision is one line in the add-on log, starting with `[arbiter]`.
+
+A wake word heard by both cameras:
+
+```text
+[arbiter] "Hey Jarvis": camera_2 (Kitchen) answers | camera_2 score -17.3 dB, level -23.0 dBFS, confidence 0.990 (95% above cutoff) | camera_1 score -31.0 dB, level -34.0 dBFS, confidence 0.900 (50% above cutoff) | arrived 180 ms apart
+```
+
+- **level** is how loud the speech was at that camera. Closer to zero is
+  louder; a difference of 6 is roughly twice as loud.
+- **confidence** is the wake-word detector's certainty, and the percentage
+  shows where it sits between your sensitivity setting and certain.
+- **score** is the level, plus the camera's calibration, plus up to 6 for
+  confidence. The highest score answers.
+- **arrived ... apart** is the delay between the cameras' streams.
+
+A wake word that was ignored, and why:
+
+```text
+[arbiter] camera_1 (Living Room) ignored: camera_2 (Kitchen) has the conversation | level -15.0 dBFS, confidence 0.950 (75% above cutoff) | 4200 ms after the last decision
+```
+
+Each assistant also logs what it plays, and the speaker bridge logs when
+sound actually reaches a camera:
+
+```text
+[camera_2] ... Playback on camera_2 (Kitchen): wake chime -> ucv_camera_2_out
+[speaker-bridge] camera_2: playing on "Kitchen" (from ucv_camera_2_out.monitor)
+[speaker-bridge] camera_2: finished playing on "Kitchen" after 3.4 s
+```
+
+The quoted name on the speaker-bridge lines is the camera in UniFi Protect
+that received the audio. To check the routing, use Home Assistant's Assist
+satellite **Announce** action on one satellite at a time and confirm that the
+right camera speaks and that the lines above name it.
+
+### Tuning
+
+All of these are under **Show unused optional configuration options**.
+
+- **The wrong camera answers, and the levels are similar when you stand
+  midway between the cameras.** Nothing to calibrate; the cameras really do
+  hear you about equally there.
+- **One camera always reports a higher level, even when you stand midway.**
+  Give the quieter camera a **loudness calibration** equal to the usual
+  difference, for example `4`.
+- **Both cameras answer, and the log shows one "answers ... no other camera
+  heard it" line followed by an "ignored: same wake word was just decided"
+  line.** The second camera's stream is slower than the wait. Add the
+  "ms after the last decision" figure to **Closest camera: wait (ms)**, plus
+  a little.
+- **A camera wakes on another camera's reply.** Raise **Closest camera: quiet
+  time after a reply (ms)**, or lower the satellites' speaker volume.
+- **Long requests are cut off.** Raise **Reset a stuck listener after (s)**.
 
 ### Advanced options
 

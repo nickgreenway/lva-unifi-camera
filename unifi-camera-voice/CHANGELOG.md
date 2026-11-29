@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.10
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Fix requests ending early with "STT response contained no text": the audio
+  sent ahead of the stream started inside the wake word, so Home Assistant
+  heard "...vis", then a pause, and stopped listening. It now starts at the
+  wake word's end and never earlier.
+- The run log states how far after the wake word's end the pre-roll starts.
+
 ## 0.1.9
 
 Test build from the multi-camera fork. Not an upstream release.

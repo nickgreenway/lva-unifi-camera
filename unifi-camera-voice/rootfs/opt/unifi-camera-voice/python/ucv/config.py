@@ -26,6 +26,7 @@ MAX_CAMERAS = 4
 DEFAULT_GROUP = "default"
 DEFAULT_CLIENT_NAME = "unifi-camera-satellite"
 DEFAULT_LISTENING_TIMEOUT_S = 15
+DEFAULT_PREROLL_MS = 400
 
 _RTSP_PATTERN = re.compile(r"rtsps?://\S+/\S+")
 
@@ -83,18 +84,21 @@ class Config:
     wake_model: Optional[str]
     # Seconds an assistant may sit in "listening" without progress before it is reset; 0 = never.
     listening_timeout_s: int
+    # Audio from before the wake-word detection sent ahead of the stream, so the
+    # first word of the command is not lost; 0 = none.
+    preroll_ms: int
 
     @property
     def hook_enabled(self) -> bool:
         """Whether the Linux Voice Assistant processes carry the camera hook."""
-        return not self.legacy or self.listening_timeout_s > 0
+        return not self.legacy or self.listening_timeout_s > 0 or self.preroll_ms > 0
 
 
 # (key, type, default, minimum, maximum)
 _ARBITRATION_NUMBERS = (
     ("window_ms", int, 250, 50, 2000),
     ("tie_margin_db", float, 3.0, 0.0, 12.0),
-    ("confidence_weight_db", float, 6.0, 0.0, 24.0),
+    ("confidence_weight_db", float, 2.0, 0.0, 24.0),
     ("energy_window_ms", int, 1000, 200, 2000),
     ("echo_tail_ms", int, 3000, 0, 10000),
     ("presence_hold_s", int, 10, 0, 120),
@@ -127,6 +131,7 @@ def load(options: Mapping[str, Any]) -> Config:
         wake_model=_text(options.get("wake_model")) or None,
         # A single-camera install stays stock unless the watchdog is asked for.
         listening_timeout_s=_number(options.get("listening_timeout_s"), int, 0 if legacy else DEFAULT_LISTENING_TIMEOUT_S, 0, 300, "'listening_timeout_s'"),
+        preroll_ms=_number(options.get("preroll_ms"), int, 0 if legacy else DEFAULT_PREROLL_MS, 0, 1500, "'preroll_ms'"),
     )
 
 
@@ -138,6 +143,7 @@ def runtime_document(config: Config) -> Dict[str, Any]:
         "debug_logging": config.debug_logging,
         "wake_model": config.wake_model,
         "listening_timeout_s": config.listening_timeout_s,
+        "preroll_ms": config.preroll_ms,
         "hook": config.hook_enabled,
         "arbitration": dict(vars(config.arbitration)),
         "cameras": [dict(vars(camera)) for camera in config.cameras],

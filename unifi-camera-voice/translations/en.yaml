@@ -93,6 +93,14 @@ configuration:
       Advanced. If an assistant stays in "listening" this long without any
       progress from Home Assistant, it is reset to idle. Default 15 with more
       than one camera, off with one. Set 0 to switch it off.
+  preroll_ms:
+    name: "Audio to send from before the wake word was detected (ms)"
+    description: >-
+      Advanced. The wake word is detected a moment after you finish saying it,
+      so the first word of a command spoken straight after it would be lost.
+      This much earlier audio is sent first. Default 400 with more than one
+      camera, off with one. Raise it if first words are still cut off; lower
+      it if the end of the wake word shows up in the recognised text.
   camera_1_group:
     name: "Camera 1: group"
     description: >-
@@ -152,7 +160,8 @@ configuration:
     name: "Closest camera: confidence weight (dB)"
     description: >-
       Advanced. How much a fully confident wake-word detection is worth
-      compared with loudness. Default 6.
+      compared with loudness. Default 2, kept low because loudness is the
+      better guide to distance.
   arbitration_energy_window_ms:
     name: "Closest camera: loudness window (ms)"
     description: >-

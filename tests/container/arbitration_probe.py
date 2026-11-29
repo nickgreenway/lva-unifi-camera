@@ -95,6 +95,7 @@ def camera(camera_id, amplitude, start_at, hold_seconds):
     time.sleep(1.2)
     woke = bool(assistant._pipeline_active and player.played == ["wake-chime"] and sent)
     messages = len(sent)
+    audio_bytes = sum(len(part) for packet in sent for part in packet)
 
     time.sleep(hold_seconds)
     idle_again = not assistant._pipeline_active and not assistant._is_streaming_audio
@@ -104,6 +105,7 @@ def camera(camera_id, amplitude, start_at, hold_seconds):
                 "camera": camera_id,
                 "woke": woke,
                 "messages_to_home_assistant": messages,
+                "bytes_to_home_assistant": audio_bytes,
                 "asked_at": asked_at,
                 "idle_after_hold": idle_again,
                 "messages_after_hold": len(sent),
@@ -122,6 +124,7 @@ def spawn(camera_id, amplitude, start_at, hold_seconds, socket_path, listening_t
         UCV_OUT_SINK=f"ucv_{camera_id}_out",
         UCV_ARBITER_SOCKET=socket_path,
         UCV_DECISION_TIMEOUT_MS="750",
+        UCV_PREROLL_MS="400",
         UCV_LISTENING_TIMEOUT_S=str(listening_timeout),
     )
     return subprocess.Popen(
@@ -177,7 +180,10 @@ def main():
         loud = spawn("camera_2", 6000, start_at, 0, socket_path)
         quiet, loud = result(quiet), result(loud)
         check(loud["woke"] and not quiet["woke"], "A. both hear the wake word: only the louder camera runs LVA's wake-up")
-        check(loud["messages_to_home_assistant"] >= 2, "A. the winner sends its request and the audio it held while waiting")
+        check(loud["messages_to_home_assistant"] >= 2, "A. the winner sends its request and earlier audio ahead of the live stream")
+        # 400 ms of 16 kHz 16-bit audio from before the detection is 12.8 kB, plus what arrived while deciding.
+        check(loud["bytes_to_home_assistant"] >= 12800, "A. that includes at least 400 ms of audio from before the detection")
+        check(quiet["bytes_to_home_assistant"] == 0, "A. the loser sends Home Assistant nothing at all")
 
     def conversation(socket_path):
         start_at = time.time() + 4

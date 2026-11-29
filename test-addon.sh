@@ -227,8 +227,9 @@ EOF
             '[arbiter] ready: 2 cameras' \
             '[arbiter] camera_1 (test-satellite) connected' \
             '[arbiter] camera_2 (Test Camera 2) connected' \
-            'Camera hook active for camera_1 (test-satellite): arbitration on, listening watchdog 15 s, replies play on ucv_camera_1_out.' \
-            'Camera hook active for camera_2 (Test Camera 2): arbitration on, listening watchdog 15 s, replies play on ucv_camera_2_out.'
+            'Camera hook active for camera_1 (test-satellite): arbitration on, listening watchdog 15 s, pre-roll 400 ms, replies play on ucv_camera_1_out.' \
+            'Camera hook active for camera_2 (Test Camera 2): arbitration on, listening watchdog 15 s, pre-roll 400 ms, replies play on ucv_camera_2_out.' \
+            'presence: reconnecting in 15 seconds'
         docker cp "$ROOT_DIR/tests/container/arbitration_probe.py" \
             "$CONTAINER_ID:/tmp/arbitration_probe.py" >/dev/null
         docker exec "$CONTAINER_ID" /app/.venv/bin/python /tmp/arbitration_probe.py ||

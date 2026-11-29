@@ -5,8 +5,10 @@ LVA has no extension point for any of this, so the hook wraps four methods of
 
 * `wakeup`: instead of waking at once, report the detection to the
   arbitration service and wake only if it says this camera won.
-* `handle_audio`: measure speech energy, and keep the audio heard while a
-  decision is pending so the start of the command is not lost.
+* `handle_audio`: measure speech energy, and keep a short rolling buffer of
+  audio. A wake-word detector fires a little after the wake word has ended,
+  and the decision takes a little longer; without the buffer, whatever was
+  said in that gap (usually the first word of the command) is never sent.
 * `_emit`: report listening / thinking / speaking / idle, so other cameras
   stay quiet while this one is in a conversation; log what is played.
 * `handle_voice_event`: notice pipeline progress, for the watchdog that
@@ -38,7 +40,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Deque, Dict, Mapping, Optional
+from typing import Any, Callable, Deque, Dict, List, Mapping, Optional
 
 from .scoring import EnergyWindow
 
@@ -60,8 +62,12 @@ _PLAYBACK = {
     "timer_ringing": "timer alarm",
 }
 
+# 16 kHz, 16-bit, mono: the only format LVA streams.
+_BYTES_PER_MS = 32
+# How much recent audio is kept so some of it can be sent ahead of the stream.
+_ROLLING_MS = 1500
 # Audio kept while a decision is pending: about two seconds of 64 ms blocks.
-_PREROLL_CHUNKS = 32
+_PENDING_CHUNKS = 32
 
 _LOGGER = logging.getLogger("ucv.hook")
 
@@ -75,6 +81,8 @@ class HookSettings:
     energy_window_ms: int = 1000
     decision_timeout_s: float = 0.75
     listening_timeout_s: float = 0.0
+    # Audio from before the detection to send ahead of the stream; 0 = none.
+    preroll_ms: int = 0
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> "HookSettings":
@@ -92,6 +100,7 @@ class HookSettings:
             energy_window_ms=max(1, int(number("UCV_ENERGY_WINDOW_MS", 1000))),
             decision_timeout_s=number("UCV_DECISION_TIMEOUT_MS", 750) / 1000.0,
             listening_timeout_s=number("UCV_LISTENING_TIMEOUT_S", 0),
+            preroll_ms=max(0, min(_ROLLING_MS, int(number("UCV_PREROLL_MS", 0)))),
         )
 
     @property
@@ -175,10 +184,16 @@ class ArbiterLink:
 
 @dataclass
 class _Pending:
+    """A wake-word detection that has not woken the assistant yet."""
+
     seq: int
     satellite: Any
     wake_word: Any
-    preroll: Deque[bytes] = field(default_factory=lambda: deque(maxlen=_PREROLL_CHUNKS))
+    detected_at: float
+    # Audio from just before the detection, oldest first.
+    before: List[bytes] = field(default_factory=list)
+    # Audio that arrived between the detection and the wake-up.
+    after: Deque[bytes] = field(default_factory=lambda: deque(maxlen=_PENDING_CHUNKS))
     timer: Optional[Any] = None
 
 
@@ -192,9 +207,11 @@ class Hook:
         clock: Callable[[], float] = time.monotonic,
         timer_factory: Callable[..., Any] = threading.Timer,
         background: bool = True,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
         self._clock = clock
+        self._wall_clock = wall_clock
         self._timer_factory = timer_factory
         # False in tests: no service connection or watchdog thread is started.
         self._background = background
@@ -202,7 +219,9 @@ class Hook:
         self._module: Any = None
         self._originals: Dict[str, Callable[..., Any]] = {}
         self._energy = EnergyWindow(settings.energy_window_ms)
-        # Guards the pending table and keeps pre-roll ahead of live audio.
+        self._recent: Deque[bytes] = deque()
+        self._recent_bytes = 0
+        # Guards the audio buffers and keeps earlier audio ahead of live audio.
         self._lock = threading.RLock()
         self._pending: Dict[int, _Pending] = {}
         self._seq = 0
@@ -230,11 +249,13 @@ class Hook:
 
         def wakeup(satellite: Any, wake_word: Any) -> None:
             try:
-                deferred = hook._gate(satellite, wake_word)
+                handled = hook._on_wake_word(satellite, wake_word)
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.exception("Camera hook failed while handling a wake word; waking as stock LVA.")
-                deferred = False
-            if not deferred:
+                handled = False
+            if not handled:
+                # Harmless if the hook had already woken it: LVA ignores a wake
+                # word while its pipeline is active.
                 hook._originals["wakeup"](satellite, wake_word)
 
         def handle_audio(satellite: Any, audio_chunk: bytes, audio_chunk_2: Optional[bytes] = None) -> None:
@@ -274,6 +295,7 @@ class Hook:
             f"Camera hook active for {self.settings.label}: "
             f"arbitration {'on' if self.settings.arbiter_socket or self._link is not None else 'off'}, "
             f"listening watchdog {f'{self.settings.listening_timeout_s:g} s' if self.settings.listening_timeout_s > 0 else 'off'}, "
+            f"pre-roll {self.settings.preroll_ms} ms, "
             f"replies play on {self.settings.out_sink or 'the default output'}.",
             flush=True,
         )
@@ -283,41 +305,57 @@ class Hook:
     # Wake word
     # ------------------------------------------------------------------
 
-    def _gate(self, satellite: Any, wake_word: Any) -> bool:
-        """Ask the arbitration service about a detection. True if the wake-up is now in its hands."""
-        if self._link is None:
-            return False
-
+    def _on_wake_word(self, satellite: Any, wake_word: Any) -> bool:
+        """Handle a detection. True if the hook has taken over waking the assistant."""
         state = getattr(satellite, "state", None)
         if getattr(state, "muted", False) or getattr(satellite, "_pipeline_active", False):
-            # Stock LVA ignores these itself; nothing to arbitrate.
+            # Stock LVA ignores these itself; nothing to arbitrate or to send.
             return False
+
+        with self._lock:
+            self._seq += 1
+            pending = _Pending(
+                seq=self._seq,
+                satellite=satellite,
+                wake_word=wake_word,
+                detected_at=self._wall_clock(),
+                before=self._recent_audio(self.settings.preroll_ms),
+            )
+            level = self._energy.level_dbfs()
+
+        if self._link is None:
+            self._wake(pending)
+            return True
 
         probabilities = getattr(wake_word, "_probabilities", None)
         confidence = statistics.fmean(probabilities) if probabilities else None
         cutoff = getattr(wake_word, "probability_cutoff", None) if confidence is not None else None
 
         with self._lock:
-            self._seq += 1
-            pending = _Pending(seq=self._seq, satellite=satellite, wake_word=wake_word)
             self._pending[pending.seq] = pending
-            level = self._energy.level_dbfs()
-
-        sent = self._link.send(
-            {
-                "type": "detection",
-                "camera": self.settings.camera_id,
-                "seq": pending.seq,
-                "phrase": str(getattr(wake_word, "wake_word", "")),
-                "rms_dbfs": round(level, 2),
-                "confidence": confidence,
-                "cutoff": cutoff,
-            }
-        )
-        if not sent:
+        try:
+            sent = self._link.send(
+                {
+                    "type": "detection",
+                    "camera": self.settings.camera_id,
+                    "seq": pending.seq,
+                    "phrase": str(getattr(wake_word, "wake_word", "")),
+                    "rms_dbfs": round(level, 2),
+                    "confidence": confidence,
+                    "cutoff": cutoff,
+                }
+            )
+        except Exception:
             with self._lock:
                 self._pending.pop(pending.seq, None)
-            return False
+            raise
+
+        if not sent:
+            # No arbitration service: wake as stock LVA, still with the earlier audio.
+            with self._lock:
+                self._pending.pop(pending.seq, None)
+            self._wake(pending)
+            return True
 
         pending.timer = self._timer_factory(self.settings.decision_timeout_s, self._on_timeout, [pending.seq])
         pending.timer.daemon = True
@@ -363,12 +401,36 @@ class Hook:
             # Home Assistant reconnected while we waited; that session is gone.
             return
 
-        # Holding the lock keeps live audio behind the pre-roll.
+        # Holding the lock keeps live audio behind the earlier audio.
         with self._lock:
+            was_streaming = bool(getattr(satellite, "_is_streaming_audio", False))
             self._originals["wakeup"](satellite, pending.wake_word)
+            if was_streaming or not getattr(satellite, "_is_streaming_audio", False):
+                # LVA did not open a stream (or one was already open): nothing to prepend.
+                return
+
+            started_at = self._wall_clock()
+            earlier = pending.before + list(pending.after)
             audio_message = getattr(self._module, "VoiceAssistantAudio", None)
-            if pending.preroll and audio_message is not None and getattr(satellite, "_is_streaming_audio", False):
-                satellite.send_messages([audio_message(data=chunk) for chunk in pending.preroll])
+            if earlier and audio_message is not None:
+                satellite.send_messages([audio_message(data=chunk) for chunk in earlier])
+            else:
+                earlier = []
+
+        before_ms = sum(len(chunk) for chunk in pending.before) // _BYTES_PER_MS if earlier else 0
+        after_ms = sum(len(chunk) for chunk in pending.after) // _BYTES_PER_MS if earlier else 0
+        lag_s = _detector_lag_s(pending.wake_word)
+        ended = f"wake word ended about {_clock_time(pending.detected_at - lag_s)}, " if lag_s else ""
+        _LOGGER.info(
+            "Run on %s: %sdetected %s, stream started %s, sent %d ms of earlier audio first (%d ms from before the detection, %d ms while deciding).",
+            self.settings.label,
+            ended,
+            _clock_time(pending.detected_at),
+            _clock_time(started_at),
+            before_ms + after_ms,
+            before_ms,
+            after_ms,
+        )
 
     # ------------------------------------------------------------------
     # Audio
@@ -376,8 +438,31 @@ class Hook:
 
     def _on_audio(self, audio_chunk: bytes) -> None:
         self._energy.add(audio_chunk)
+
+        self._recent.append(audio_chunk)
+        self._recent_bytes += len(audio_chunk)
+        limit = _ROLLING_MS * _BYTES_PER_MS
+        while len(self._recent) > 1 and (self._recent_bytes - len(self._recent[0])) >= limit:
+            self._recent_bytes -= len(self._recent.popleft())
+
         for pending in self._pending.values():
-            pending.preroll.append(audio_chunk)
+            pending.after.append(audio_chunk)
+
+    def _recent_audio(self, milliseconds: int) -> List[bytes]:
+        """The most recent whole chunks covering at least this much audio, oldest first."""
+        wanted = milliseconds * _BYTES_PER_MS
+        if wanted <= 0:
+            return []
+
+        chunks: List[bytes] = []
+        size = 0
+        for chunk in reversed(self._recent):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size >= wanted:
+                break
+        chunks.reverse()
+        return chunks
 
     # ------------------------------------------------------------------
     # State, playback log and watchdog
@@ -442,6 +527,24 @@ class Hook:
                 self.check_watchdog()
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.exception("Camera hook failed while resetting a stuck pipeline.")
+
+
+def _detector_lag_s(wake_word: Any) -> float:
+    """How long the detector needs after the wake word before it can fire, at least.
+
+    microWakeWord averages its last few outputs, so it cannot fire until that
+    window has filled. Returns 0 when the model does not expose its timing.
+    """
+    window = getattr(wake_word, "sliding_window_size", None)
+    stride = getattr(wake_word, "stride", None)
+    if isinstance(window, int) and isinstance(stride, int) and window > 0 and stride > 0:
+        return window * stride * 0.010  # one feature frame every 10 ms
+    return 0.0
+
+
+def _clock_time(timestamp: float) -> str:
+    local = time.localtime(timestamp)
+    return f"{time.strftime('%H:%M:%S', local)}.{int((timestamp % 1) * 1000):03d}"
 
 
 # ----------------------------------------------------------------------------

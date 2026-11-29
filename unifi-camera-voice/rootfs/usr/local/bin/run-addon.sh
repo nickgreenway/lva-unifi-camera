@@ -161,11 +161,12 @@ start_assistant() {
             export UCV_CAMERA_ID="$id"
             export UCV_CAMERA_NAME="$name"
             export UCV_OUT_SINK UCV_ENERGY_WINDOW_MS UCV_DECISION_TIMEOUT_MS
-            export UCV_LISTENING_TIMEOUT_S
+            export UCV_LISTENING_TIMEOUT_S UCV_PREROLL_MS
             UCV_OUT_SINK="$(camera_value "$id" out_sink)"
             UCV_ENERGY_WINDOW_MS="$(runtime_value '.arbitration.energy_window_ms')"
             UCV_DECISION_TIMEOUT_MS="$(runtime_value '.arbitration.window_ms + 500')"
             UCV_LISTENING_TIMEOUT_S="$(runtime_value '.listening_timeout_s')"
+            UCV_PREROLL_MS="$(runtime_value '.preroll_ms')"
             if [[ "$ARBITRATION" == "true" ]]; then
                 export UCV_ARBITER_SOCKET="$ARBITER_SOCKET"
             fi
@@ -186,6 +187,11 @@ start_assistant() {
 for id in "${CAMERA_IDS[@]}"; do
     start_assistant "$id"
 done
+
+if [[ "$ARBITRATION" == "true" && "$(runtime_value '.arbitration.presence')" == "protect" ]]; then
+    # The speaker bridge also reports which cameras currently see a person.
+    export UCV_PRESENCE_SOCKET="$ARBITER_SOCKET"
+fi
 
 log "Starting UniFi Protect speaker talkback bridge."
 node /opt/unifi-camera-voice/speaker-bridge.mjs &

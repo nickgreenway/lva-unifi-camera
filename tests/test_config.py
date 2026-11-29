@@ -222,7 +222,7 @@ def test_arbitration_defaults_on_when_cameras_share_a_group():
     assert arbitration.enabled is True
     assert arbitration.window_ms == 250
     assert arbitration.tie_margin_db == 3.0
-    assert arbitration.confidence_weight_db == 6.0
+    assert arbitration.confidence_weight_db == 2.0
     assert arbitration.energy_window_ms == 1000
     assert arbitration.echo_tail_ms == 3000
     assert arbitration.presence == "protect"
@@ -276,7 +276,10 @@ def test_arbitration_settings_are_validated(settings, fragment):
 
 def test_one_camera_stays_stock_unless_the_watchdog_is_asked_for():
     config = load(SINGLE)
-    assert (config.listening_timeout_s, config.hook_enabled) == (0, False)
+    assert (config.listening_timeout_s, config.preroll_ms, config.hook_enabled) == (0, 0, False)
+
+    config = load({**SINGLE, "preroll_ms": 300})
+    assert (config.preroll_ms, config.hook_enabled) == (300, True)
 
     config = load({**SINGLE, "listening_timeout_s": 20})
     assert (config.listening_timeout_s, config.hook_enabled) == (20, True)
@@ -284,7 +287,7 @@ def test_one_camera_stays_stock_unless_the_watchdog_is_asked_for():
 
 def test_several_cameras_get_the_watchdog_and_the_hook_by_default():
     config = load(two_cameras())
-    assert (config.listening_timeout_s, config.hook_enabled) == (15, True)
+    assert (config.listening_timeout_s, config.preroll_ms, config.hook_enabled) == (15, 400, True)
 
     # Even with everything switched off the hook stays, for the playback log.
     config = load(two_cameras(listening_timeout_s=0, arbitration_enabled=False))
@@ -294,6 +297,11 @@ def test_several_cameras_get_the_watchdog_and_the_hook_by_default():
 @pytest.mark.parametrize("value", [-1, 301, 2.5, "15"])
 def test_the_watchdog_timeout_is_validated(value):
     assert "'listening_timeout_s'" in error(two_cameras(listening_timeout_s=value))
+
+
+@pytest.mark.parametrize("value", [-1, 1501, "400"])
+def test_the_pre_roll_is_validated(value):
+    assert "'preroll_ms'" in error(two_cameras(preroll_ms=value))
 
 
 # --- output documents --------------------------------------------------------
@@ -307,7 +315,7 @@ def test_runtime_document_has_cameras_but_no_protect_login():
     assert document["cameras"][1]["mic_source"] == "ucv_camera_2_mic"
     assert document["wake_model"] == "hey_jarvis"
     assert document["arbitration"]["window_ms"] == 250
-    assert (document["listening_timeout_s"], document["hook"]) == (15, True)
+    assert (document["listening_timeout_s"], document["preroll_ms"], document["hook"]) == (15, 400, True)
     assert "LOCAL_PASSWORD" not in repr(document)
     assert "LOCAL_USERNAME" not in repr(document)
 

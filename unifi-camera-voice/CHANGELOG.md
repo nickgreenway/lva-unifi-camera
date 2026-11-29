@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.7
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Closest camera answers: when several cameras hear the wake word, the one
+  that heard it best takes the request and the others stay quiet.
+- A conversation belongs to the camera that started it. Other cameras ignore
+  the wake word while it is listening, thinking, speaking or in a follow-up.
+- An assistant stuck in "listening" with no progress is reset after 15 s.
+- The log shows every decision with its scores, what each assistant plays,
+  and which camera the sound was sent to.
+
 ## 0.1.6
 
 Test build from the multi-camera fork. Not an upstream release.

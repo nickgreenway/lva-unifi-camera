@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.9
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Fix announcements and started conversations that arrive as two files (a
+  chime, then the message) playing only the chime. The message is now fetched
+  as soon as the announcement arrives and played from a local copy.
+- Log the exact media URLs received and the HTTP result of fetching them.
+- A failed media request is reported with its real error instead of
+  "youtube-dl failed".
+
 ## 0.1.8
 
 Test build from the multi-camera fork. Not an upstream release.

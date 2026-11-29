@@ -22,10 +22,10 @@ arbitration. Read it before touching that work, and keep it current.
 | Path | Purpose |
 |---|---|
 | `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, the `ucv` Python package), `translations/`, `DOCS.md`, `CHANGELOG.md` |
-| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in), `arbiter.py` (the socket service around the core), `lva_hook.py` (runs inside each LVA process). All unit-testable without Docker |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in), `arbiter.py` (the socket service around the core), `lva_hook.py` (runs inside each LVA process), `media.py` (fetch-ahead for multi-file announcements, installed by the hook). All unit-testable without Docker |
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/sitecustomize.py` | Arms `lva_hook` in LVA processes that have `UCV_CAMERA_ID` set |
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/presence.mjs` | Person-detection logic for the tie-break, kept free of Protect and socket imports so `tests/js/` can test it |
-| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path`. `tests/container/arbitration_probe.py` is not a pytest file: `test-addon.sh` runs it inside the image against the real LVA |
+| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path`. The scripts in `tests/container/` are not pytest files: `test-addon.sh` runs them inside the image against the real LVA (wake-up through the hook; a two-file announcement through the real player) |
 | `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
 | `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
 | `test-addon.sh` | Builds the add-on image and smoke-tests it |
@@ -95,7 +95,8 @@ unprefixed log lines. Every schema key needs a label and description in
   and ports 6053/6055 are a compatibility surface for installed users.
 - **LVA is a pinned dependency, not our code.** Prefer its own options and
   environment variables. The one runtime patch is `ucv/lva_hook.py`, which
-  wraps four methods of LVA's satellite class. It must keep two properties:
+  wraps four methods of LVA's satellite class and, through `ucv/media.py`,
+  the `play` method of its two player classes. It must keep two properties:
   it checks that what it wraps exists and otherwise leaves LVA untouched, and
   every wrapper falls back to the original method (the assistant wakes as
   stock LVA) if the hook, the arbitration service or the socket fails. Never

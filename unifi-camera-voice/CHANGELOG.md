@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.8
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- A near-tie between cameras now goes to the one on which UniFi Protect is
+  detecting a person.
+- Loudness counts for more and wake-word confidence for less (weight 2 dB
+  instead of 6), following measurements on two ceiling cameras.
+- The decision log shows which cameras currently see a person.
+- Fix the first word after the wake word being cut off ("turn on the TV"
+  heard as "on the TV"): each camera keeps a rolling buffer and the one that
+  answers sends 400 ms of audio from before the detection first.
+- Each run logs when the wake word ended, when the stream started and how
+  much earlier audio was sent.
+- A suppressed wake word is logged as `suppressed camera_X: camera_Y in
+  active conversation (listening / thinking / speaking)`.
+
 ## 0.1.7
 
 Test build from the multi-camera fork. Not an upstream release.

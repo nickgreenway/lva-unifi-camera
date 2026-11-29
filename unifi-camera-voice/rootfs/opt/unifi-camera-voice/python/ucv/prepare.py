@@ -52,8 +52,10 @@ def prepare(options_path: Path, runtime_dir: Path, data_dir: Path, detect_mac: C
         return []
 
     lines = [f"Camera {camera['slot']} ({camera['name']}): ESPHome port {camera['esphome_port']}" for camera in document["cameras"]]
-    if len(config.cameras) > 1:
-        lines.append("Wake-word arbitration is not active in this version; each camera answers on its own.")
+    if config.arbitration.enabled:
+        lines.append("Closest-camera selection is on: when several cameras hear the wake word, one answers.")
+    elif len(config.cameras) > 1:
+        lines.append("Closest-camera selection is off: each camera answers on its own.")
     return lines
 
 

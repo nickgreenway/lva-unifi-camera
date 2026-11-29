@@ -113,6 +113,27 @@ for _ in $(seq 1 30); do
 done
 sources_ready || die "The virtual camera microphone did not become ready."
 
+ARBITER_SOCKET="${RUNTIME_DIR}/arbiter.sock"
+ARBITRATION="$(runtime_value '.arbitration.enabled')"
+HOOK="$(runtime_value '.hook')"
+
+if [[ "$ARBITRATION" == "true" ]]; then
+    log "Starting closest-camera selection."
+    (
+        cd "$PYTHON_DIR"
+        exec "$LVA_PYTHON" -u -m ucv.arbiter "$UCV_RUNTIME_CONFIG" "$ARBITER_SOCKET"
+    ) &
+    PIDS+=("$!")
+
+    for _ in $(seq 1 20); do
+        if [[ -S "$ARBITER_SOCKET" ]]; then
+            break
+        fi
+        sleep 0.5
+    done
+    [[ -S "$ARBITER_SOCKET" ]] || die "Closest-camera selection did not start."
+fi
+
 start_assistant() {
     local id="$1"
     local name preferences_file
@@ -133,6 +154,22 @@ start_assistant() {
         PERIPHERAL_PORT="$(camera_value "$id" peripheral_port)"
         AUDIO_INPUT_DEVICE="$(camera_value "$id" mic_source)"
         AUDIO_OUTPUT_DEVICE="pulse/$(camera_value "$id" out_sink)"
+
+        if [[ "$HOOK" == "true" ]]; then
+            # Loads ucv/lva_hook.py into this assistant (see sitecustomize.py).
+            export PYTHONPATH="${PYTHON_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+            export UCV_CAMERA_ID="$id"
+            export UCV_CAMERA_NAME="$name"
+            export UCV_OUT_SINK UCV_ENERGY_WINDOW_MS UCV_DECISION_TIMEOUT_MS
+            export UCV_LISTENING_TIMEOUT_S
+            UCV_OUT_SINK="$(camera_value "$id" out_sink)"
+            UCV_ENERGY_WINDOW_MS="$(runtime_value '.arbitration.energy_window_ms')"
+            UCV_DECISION_TIMEOUT_MS="$(runtime_value '.arbitration.window_ms + 500')"
+            UCV_LISTENING_TIMEOUT_S="$(runtime_value '.listening_timeout_s')"
+            if [[ "$ARBITRATION" == "true" ]]; then
+                export UCV_ARBITER_SOCKET="$ARBITER_SOCKET"
+            fi
+        fi
 
         cd /app
         if [[ "$LEGACY" == "true" ]]; then

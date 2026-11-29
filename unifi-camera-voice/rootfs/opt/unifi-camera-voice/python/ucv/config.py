@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 MAX_CAMERAS = 4
 DEFAULT_GROUP = "default"
 DEFAULT_CLIENT_NAME = "unifi-camera-satellite"
+DEFAULT_LISTENING_TIMEOUT_S = 15
 
 _RTSP_PATTERN = re.compile(r"rtsps?://\S+/\S+")
 
@@ -80,6 +81,13 @@ class Config:
     mic_rate: int
     debug_logging: bool
     wake_model: Optional[str]
+    # Seconds an assistant may sit in "listening" without progress before it is reset; 0 = never.
+    listening_timeout_s: int
+
+    @property
+    def hook_enabled(self) -> bool:
+        """Whether the Linux Voice Assistant processes carry the camera hook."""
+        return not self.legacy or self.listening_timeout_s > 0
 
 
 # (key, type, default, minimum, maximum)
@@ -117,6 +125,8 @@ def load(options: Mapping[str, Any]) -> Config:
         mic_rate=mic_rate,
         debug_logging=_boolean(options.get("debug_logging", False), "debug_logging"),
         wake_model=_text(options.get("wake_model")) or None,
+        # A single-camera install stays stock unless the watchdog is asked for.
+        listening_timeout_s=_number(options.get("listening_timeout_s"), int, 0 if legacy else DEFAULT_LISTENING_TIMEOUT_S, 0, 300, "'listening_timeout_s'"),
     )
 
 
@@ -127,6 +137,8 @@ def runtime_document(config: Config) -> Dict[str, Any]:
         "mic_rate": config.mic_rate,
         "debug_logging": config.debug_logging,
         "wake_model": config.wake_model,
+        "listening_timeout_s": config.listening_timeout_s,
+        "hook": config.hook_enabled,
         "arbitration": dict(vars(config.arbitration)),
         "cameras": [dict(vars(camera)) for camera in config.cameras],
     }

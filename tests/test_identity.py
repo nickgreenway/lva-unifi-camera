@@ -206,6 +206,8 @@ def test_prepare_writes_private_runtime_and_credential_files(tmp_path):
 
     assert lines[0] == "Camera 1 (Living Room Camera): ESPHome port 6053"
     assert lines[1] == "Camera 2 (Kitchen Camera): ESPHome port 6063"
+    assert lines[2] == "Closest-camera selection is on: when several cameras hear the wake word, one answers."
+    assert document["hook"] is True
     assert not any("STREAM_ID" in line or "LOCAL_" in line for line in lines)
 
 

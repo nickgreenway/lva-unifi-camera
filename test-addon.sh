@@ -221,6 +221,19 @@ EOF
         (( MIC_READERS >= 2 )) ||
             fail "Expected both virtual microphones to have a reader; found ${MIC_READERS}."
 
+        # Closest-camera selection: the service is up and both assistants carry
+        # the hook. The probe then drives LVA's real wake-up code through it.
+        wait_for_logs "closest-camera selection" \
+            '[arbiter] ready: 2 cameras' \
+            '[arbiter] camera_1 (test-satellite) connected' \
+            '[arbiter] camera_2 (Test Camera 2) connected' \
+            'Camera hook active for camera_1 (test-satellite): arbitration on, listening watchdog 15 s, replies play on ucv_camera_1_out.' \
+            'Camera hook active for camera_2 (Test Camera 2): arbitration on, listening watchdog 15 s, replies play on ucv_camera_2_out.'
+        docker cp "$ROOT_DIR/tests/container/arbitration_probe.py" \
+            "$CONTAINER_ID:/tmp/arbitration_probe.py" >/dev/null
+        docker exec "$CONTAINER_ID" /app/.venv/bin/python /tmp/arbitration_probe.py ||
+            fail 'The arbitration probe failed.'
+
         start_container
         wait_for_logs "two-camera restart" \
             '[camera_1] .*Device name: lva-' \
@@ -229,7 +242,7 @@ EOF
            "$(device_name camera_2)" == "$CAMERA_2_DEVICE_NAME" ]] ||
             fail 'A camera changed its ESPHome device identity after restart.'
 
-        printf 'Two-camera smoke, identity and restart tests passed.\n'
+        printf 'Two-camera smoke, identity, arbitration and restart tests passed.\n'
         exit 0
         ;;
     --run)

@@ -55,6 +55,7 @@ schema:
   mic_rate: int
   debug_logging: bool
   wake_model: str?
+  listening_timeout_s: int(0,300)?
   camera_1_group: str?
   camera_2_group: str?
   camera_3_group: str?

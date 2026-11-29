@@ -87,6 +87,12 @@ configuration:
     description: >-
       Wake word a new satellite starts with, for example hey_jarvis. It can be
       changed per satellite in Home Assistant.
+  listening_timeout_s:
+    name: "Reset a stuck listener after (s)"
+    description: >-
+      Advanced. If an assistant stays in "listening" this long without any
+      progress from Home Assistant, it is reset to idle. Default 15 with more
+      than one camera, off with one. Set 0 to switch it off.
   camera_1_group:
     name: "Camera 1: group"
     description: >-
@@ -132,51 +138,43 @@ configuration:
     description: >-
       Advanced. When several cameras in a group hear the wake word, only the
       best-placed one answers. On by default when two or more cameras share a
-      group. Takes effect once closest-camera selection is released.
+      group.
   arbitration_window_ms:
     name: "Closest camera: wait (ms)"
     description: >-
       Advanced. How long to wait for other cameras after the first one hears
-      the wake word. Default 250. Takes effect once closest-camera selection
-      is released.
+      the wake word. Default 250.
   arbitration_tie_margin_db:
     name: "Closest camera: tie margin (dB)"
     description: >-
-      Advanced. Scores closer than this count as a tie. Default 3. Takes
-      effect once closest-camera selection is released.
+      Advanced. Scores closer than this count as a tie. Default 3.
   arbitration_confidence_weight_db:
     name: "Closest camera: confidence weight (dB)"
     description: >-
       Advanced. How much a fully confident wake-word detection is worth
-      compared with loudness. Default 6. Takes effect once closest-camera
-      selection is released.
+      compared with loudness. Default 6.
   arbitration_energy_window_ms:
     name: "Closest camera: loudness window (ms)"
     description: >-
       Advanced. How much audio before the detection is measured. Default 1000.
-      Takes effect once closest-camera selection is released.
   arbitration_echo_tail_ms:
     name: "Closest camera: quiet time after a reply (ms)"
     description: >-
       Advanced. How long all cameras in a group ignore the wake word after one
-      of them finishes speaking. Default 3000. Takes effect once
-      closest-camera selection is released.
+      of them finishes speaking. Default 3000.
   arbitration_presence:
     name: "Closest camera: tie-break"
     description: >-
       Advanced. Use UniFi Protect person detection to break ties (protect), or
-      nothing (none). Default protect. Takes effect once closest-camera
-      selection is released.
+      nothing (none). Default protect.
   arbitration_presence_hold_s:
     name: "Closest camera: person seen within (s)"
     description: >-
       Advanced. A person detected this recently counts as present. Default 10.
-      Takes effect once closest-camera selection is released.
   arbitration_log_decisions:
     name: "Closest camera: log decisions"
     description: >-
       Advanced. Write one log line per decision, for calibration. Default on.
-      Takes effect once closest-camera selection is released.
 network:
   6053/tcp: ESPHome API (camera 1)
   6055/tcp: Linux Voice Assistant peripheral API (camera 1)

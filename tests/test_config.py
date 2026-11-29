@@ -271,6 +271,31 @@ def test_arbitration_settings_are_validated(settings, fragment):
     assert fragment in error(two_cameras(**settings))
 
 
+# --- listening watchdog ------------------------------------------------------
+
+
+def test_one_camera_stays_stock_unless_the_watchdog_is_asked_for():
+    config = load(SINGLE)
+    assert (config.listening_timeout_s, config.hook_enabled) == (0, False)
+
+    config = load({**SINGLE, "listening_timeout_s": 20})
+    assert (config.listening_timeout_s, config.hook_enabled) == (20, True)
+
+
+def test_several_cameras_get_the_watchdog_and_the_hook_by_default():
+    config = load(two_cameras())
+    assert (config.listening_timeout_s, config.hook_enabled) == (15, True)
+
+    # Even with everything switched off the hook stays, for the playback log.
+    config = load(two_cameras(listening_timeout_s=0, arbitration_enabled=False))
+    assert (config.listening_timeout_s, config.hook_enabled) == (0, True)
+
+
+@pytest.mark.parametrize("value", [-1, 301, 2.5, "15"])
+def test_the_watchdog_timeout_is_validated(value):
+    assert "'listening_timeout_s'" in error(two_cameras(listening_timeout_s=value))
+
+
 # --- output documents --------------------------------------------------------
 
 
@@ -282,6 +307,7 @@ def test_runtime_document_has_cameras_but_no_protect_login():
     assert document["cameras"][1]["mic_source"] == "ucv_camera_2_mic"
     assert document["wake_model"] == "hey_jarvis"
     assert document["arbitration"]["window_ms"] == 250
+    assert (document["listening_timeout_s"], document["hook"]) == (15, True)
     assert "LOCAL_PASSWORD" not in repr(document)
     assert "LOCAL_USERNAME" not in repr(document)
 

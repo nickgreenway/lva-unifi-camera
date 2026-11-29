@@ -1,0 +1,117 @@
+# CLAUDE.md
+
+Guidance for working in this repository.
+
+## What this is
+
+Glue that turns a UniFi Protect camera into a Home Assistant Assist satellite.
+There is no voice logic here: wake word, the ESPHome session and playback all
+live in the stock
+[Linux Voice Assistant](https://github.com/OHF-Voice/linux-voice-assistant)
+(LVA) image. This repo supplies:
+
+- a microphone bridge: RTSP(S) -> ffmpeg -> PulseAudio pipe source `camera_mic`
+- a speaker bridge: PulseAudio `lva_out.monitor` -> AAC -> Protect talkback
+- two ways to run them: an HA app (add-on) and a standalone Compose stack
+
+`BUILD.md` holds the design and plan for multi-camera support with wake-word
+arbitration. Read it before touching that work, and keep it current.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, `sitecustomize.py`), `translations/`, `DOCS.md`, `CHANGELOG.md` |
+| `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
+| `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
+| `test-addon.sh` | Builds the add-on image and smoke-tests it |
+| `scripts/check-addon-version.py` | CI check that the add-on version increased |
+| `.env.example`, `ufp.json.example`, `unifi-camera-voice/options.example.json` | The only configuration that belongs in Git |
+
+The bridges exist twice (`audio-bridge/entrypoint.sh` and
+`rootfs/usr/local/bin/audio-bridge.sh`; both `speaker-bridge.mjs` files). A
+fix to one almost always belongs in the other.
+
+## Commands
+
+```bash
+./test-addon.sh                          # build the add-on image and run the smoke + restart test (needs Docker)
+./test-addon.sh --run options.json       # run the add-on image against real hardware on ports 16053/16055
+./start.sh --check                       # validate standalone config and build prerequisites, start nothing
+./start.sh                               # standalone: configure on first run, then update, build, start, wait for health
+docker compose --profile speaker config --quiet    # validate the Compose file
+python3 scripts/check-addon-version.py origin/main # the CI version check, locally
+bash -n start.sh test-addon.sh unifi-camera-voice/rootfs/usr/local/bin/*.sh   # shell syntax check
+```
+
+CI (`.github/workflows/lint.yaml`) runs the version check and
+`frenck/action-addon-linter` on pushes and pull requests to `main`. There is
+no unit-test suite yet; `BUILD.md` adds `tests/` run with
+`python3 -m pytest tests/`.
+
+The smoke test uses unreachable endpoints. It proves the three processes
+start, that the configured password never appears in the log, and that the
+ESPHome device name is identical after a restart. It does not prove audio
+works; that needs `--run` with a real camera.
+
+## Rules that are easy to break
+
+- **Every change merged to `main` must raise `version` in
+  `unifi-camera-voice/config.yaml`**, with a matching `CHANGELOG.md` entry.
+  CI fails otherwise, including for documentation-only changes.
+- **Never commit real configuration.** No credentials, RTSP URLs, controller
+  addresses, camera names or stream IDs, in code, docs, tests or commit
+  messages. `.env`, `ufp.json` and `options.json` are local only; examples
+  use placeholders such as `PROTECT_CONTROLLER` and `STREAM_ID`.
+- **Never print secrets.** Scripts read the RTSP URL and password without
+  echo and never log them. Log "connecting to configured RTSP(S) stream", not
+  the URL.
+- **Do not change single-camera behaviour.** Existing option keys, device
+  identity (the persisted MAC in `/data/lva/device-mac`), PulseAudio names
+  and ports 6053/6055 are a compatibility surface for installed users.
+- **LVA is a pinned dependency, not our code.** The add-on patches it only
+  through `rootfs/opt/unifi-camera-voice/python/sitecustomize.py`. Any patch
+  must check that what it wraps exists and fall back to stock behaviour if
+  not. Re-verify patches whenever the pinned version in the `Dockerfile`
+  changes.
+- **Pin versions in the add-on `Dockerfile`** (LVA, Node, `unifi-protect`).
+
+## Conventions
+
+Shell:
+
+- `#!/usr/bin/env bash`, `set -Eeuo pipefail` (the audio bridge uses
+  `set -uo pipefail` on purpose, because its reconnect loop expects failures)
+- four-space indent, `[[ ... ]]`, quoted expansions, `printf` over `echo` in
+  the setup scripts
+- `die()` and `log()` helpers; errors go to stderr and say what to do next
+- log lines carry a component prefix: `[audio-bridge]`, `[speaker-bridge]`,
+  `[unifi-camera-voice]`
+- config files are written with `umask 077`, mode `0600`, via a temporary
+  file and an atomic `mv`; symlinked config files are refused
+- validate input and reject placeholders before starting anything
+- long-running children are tracked by PID and cleaned up in a `trap`
+
+JavaScript (speaker bridge): ES modules (`.mjs`), Node 24, top-level `await`,
+`await using` for resources, `AbortController` for shutdown, two-space
+indent, double quotes, trailing commas, one reconnect loop with a 3 s delay.
+
+Python: standard library only, type hints, double quotes, `main()` returning
+an exit code.
+
+Docs: user-facing behaviour is documented in three places that must agree:
+`README.md`, `unifi-camera-voice/DOCS.md` and
+`unifi-camera-voice/translations/en.yaml`.
+
+## Git
+
+- `origin` is the working fork; `upstream` is `BrandtWoolf/lva-unifi-camera`.
+  Work is intended to be offered upstream, so keep commits small, focused
+  and free of anything specific to one installation.
+- Commit with the repository's configured git identity. Do not override the
+  author.
+- Work on a feature branch; `main` tracks upstream.
+- Commit subjects are short and imperative, for example "Fix ESPHome identity
+  across restarts".
+- Keep `BUILD.md` and `CLAUDE.md` changes in their own commits so they can be
+  left out of an upstream pull request.

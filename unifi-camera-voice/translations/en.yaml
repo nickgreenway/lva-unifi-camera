@@ -94,13 +94,13 @@ configuration:
       progress from Home Assistant, it is reset to idle. Default 15 with more
       than one camera, off with one. Set 0 to switch it off.
   preroll_ms:
-    name: "Audio to send from before the wake word was detected (ms)"
+    name: "Most audio to send from before the wake word was detected (ms)"
     description: >-
       Advanced. The wake word is detected a moment after you finish saying it,
       so the first word of a command spoken straight after it would be lost.
-      This much earlier audio is sent first. Default 400 with more than one
-      camera, off with one. Raise it if first words are still cut off; lower
-      it if the end of the wake word shows up in the recognised text.
+      The audio since the wake word ended (about 150 ms) is sent first, never
+      any of the wake word itself. This setting is an upper limit on that.
+      Default 400 with more than one camera, off with one. Set 0 to send none.
   camera_1_group:
     name: "Camera 1: group"
     description: >-

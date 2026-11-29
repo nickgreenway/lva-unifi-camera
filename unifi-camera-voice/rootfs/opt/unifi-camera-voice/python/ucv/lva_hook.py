@@ -86,7 +86,8 @@ class HookSettings:
     energy_window_ms: int = 1000
     decision_timeout_s: float = 0.75
     listening_timeout_s: float = 0.0
-    # Audio from before the detection to send ahead of the stream; 0 = none.
+    # The most audio from before the detection that may be sent ahead of the
+    # stream; 0 = none. What is actually sent starts at the wake word's end.
     preroll_ms: int = 0
 
     @classmethod
@@ -336,7 +337,9 @@ class Hook:
                 satellite=satellite,
                 wake_word=wake_word,
                 detected_at=self._wall_clock(),
-                before=self._recent_audio(self.settings.preroll_ms),
+                # From the end of the wake word, never earlier: its tail would be
+                # taken for the start of the command and end the request early.
+                before=self._recent_audio(min(self.settings.preroll_ms, int(round(_detector_lag_s(wake_word) * 1000)))),
             )
             level = self._energy.level_dbfs()
 
@@ -436,14 +439,20 @@ class Hook:
 
         before_ms = sum(len(chunk) for chunk in pending.before) // _BYTES_PER_MS if earlier else 0
         after_ms = sum(len(chunk) for chunk in pending.after) // _BYTES_PER_MS if earlier else 0
-        lag_s = _detector_lag_s(pending.wake_word)
-        ended = f"wake word ended about {_clock_time(pending.detected_at - lag_s)}, " if lag_s else ""
+        lag_ms = int(round(_detector_lag_s(pending.wake_word) * 1000))
+        if lag_ms:
+            ended = f"wake word ended about {_clock_time(pending.detected_at - lag_ms / 1000)}, "
+            starts = f"pre-roll starts {lag_ms - before_ms} ms after wake word end"
+        else:
+            ended = ""
+            starts = "pre-roll starts at the detection (this wake word engine does not report its timing)"
         _LOGGER.info(
-            "Run on %s: %sdetected %s, stream started %s, sent %d ms of earlier audio first (%d ms from before the detection, %d ms while deciding).",
+            "Run on %s: %sdetected %s, stream started %s, %s, sent %d ms of earlier audio first (%d ms from before the detection, %d ms while deciding).",
             self.settings.label,
             ended,
             _clock_time(pending.detected_at),
             _clock_time(started_at),
+            starts,
             before_ms + after_ms,
             before_ms,
             after_ms,
@@ -466,7 +475,7 @@ class Hook:
             pending.after.append(audio_chunk)
 
     def _recent_audio(self, milliseconds: int) -> List[bytes]:
-        """The most recent whole chunks covering at least this much audio, oldest first."""
+        """Exactly the most recent stretch of audio of this length (or all there is), oldest first."""
         wanted = milliseconds * _BYTES_PER_MS
         if wanted <= 0:
             return []
@@ -474,10 +483,14 @@ class Hook:
         chunks: List[bytes] = []
         size = 0
         for chunk in reversed(self._recent):
+            if size + len(chunk) > wanted:
+                # Keep only the newest part of this chunk, on a sample boundary.
+                keep = (wanted - size) & ~1
+                if keep > 0:
+                    chunks.append(chunk[len(chunk) - keep :])
+                break
             chunks.append(chunk)
             size += len(chunk)
-            if size >= wanted:
-                break
         chunks.reverse()
         return chunks
 

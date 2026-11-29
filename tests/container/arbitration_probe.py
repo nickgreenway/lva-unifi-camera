@@ -88,7 +88,7 @@ def camera(camera_id, amplitude, start_at, hold_seconds):
     chunk = struct.pack("<1024h", *[amplitude if index % 2 else -amplitude for index in range(1024)])
     for _ in range(16):
         assistant.handle_audio(chunk)
-    assistant.wakeup(SimpleNamespace(wake_word="Hey Jarvis", probability_cutoff=0.8, _probabilities=deque([0.95] * 5)))
+    assistant.wakeup(SimpleNamespace(wake_word="Hey Jarvis", probability_cutoff=0.8, _probabilities=deque([0.95] * 5), sliding_window_size=5, stride=3))
     asked_at = time.time()
     assistant.handle_audio(chunk)  # speech that continues while the decision is pending
 
@@ -181,8 +181,9 @@ def main():
         quiet, loud = result(quiet), result(loud)
         check(loud["woke"] and not quiet["woke"], "A. both hear the wake word: only the louder camera runs LVA's wake-up")
         check(loud["messages_to_home_assistant"] >= 2, "A. the winner sends its request and earlier audio ahead of the live stream")
-        # 400 ms of 16 kHz 16-bit audio from before the detection is 12.8 kB, plus what arrived while deciding.
-        check(loud["bytes_to_home_assistant"] >= 12800, "A. that includes at least 400 ms of audio from before the detection")
+        # The detector's lag is 150 ms: 4.8 kB of 16 kHz 16-bit audio. One 64 ms block (2 kB)
+        # arrives while deciding. Anything near 400 ms (12.8 kB) would include the wake word's tail.
+        check(4800 <= loud["bytes_to_home_assistant"] < 9000, "A. that is the audio since the wake word ended, and none of the wake word")
         check(quiet["bytes_to_home_assistant"] == 0, "A. the loser sends Home Assistant nothing at all")
 
     def conversation(socket_path):

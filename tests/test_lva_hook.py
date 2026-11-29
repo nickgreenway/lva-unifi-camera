@@ -280,11 +280,16 @@ def said(satellite):
     return [chunk[0] for batch in calls(satellite, "send") for kind, chunk in batch if kind == "audio"]
 
 
-def test_audio_from_before_the_detection_is_sent_first():
-    """The detector fires after the wake word; the start of the command is already in the past."""
+def said_ms(satellite):
+    """How much audio was sent ahead of the live stream, per block, in ms."""
+    return [len(chunk) / 32 for batch in calls(satellite, "send") for kind, chunk in batch if kind == "audio"]
+
+
+def test_audio_from_the_end_of_the_wake_word_is_sent_first():
+    """The detector fires 150 ms after the wake word; the start of the command is in that gap."""
     link = FakeLink()
-    hook, satellite, _ = installed(link=link, preroll_ms=200)
-    for label in range(1, 11):  # 640 ms: "...Jarvis, turn" - the last blocks are the command
+    hook, satellite, _ = installed(link=link, preroll_ms=400)
+    for label in range(1, 11):  # 640 ms: "...Jarvis, turn" - the last 150 ms are the command
         satellite.handle_audio(block(label))
 
     satellite.wakeup(wake_word())
@@ -292,10 +297,43 @@ def test_audio_from_before_the_detection_is_sent_first():
     hook.on_decision({"type": "decision", "seq": link.of_type("detection")[0]["seq"], "grant": True})
     satellite.handle_audio(block(12))
 
-    # 200 ms rounds up to four whole 64 ms blocks, then what arrived while deciding.
-    assert said(satellite) == [7, 8, 9, 10, 11]
+    # Exactly the 150 ms since the wake word ended (the end of block 8, then 9 and 10),
+    # then what arrived while deciding. Nothing of the wake word itself.
+    assert said(satellite) == [8, 9, 10, 11]
+    assert said_ms(satellite) == [22, 64, 64, 64]
     order = [call for call in satellite.calls if call[0] in ("wakeup", "send") or call == ("live-audio", block(12))]
     assert [kind for kind, _ in order] == ["wakeup", "send", "live-audio"]
+
+
+def test_the_tail_of_the_wake_word_is_never_sent():
+    """Sending it made Home Assistant hear "...vis", then a pause, and end the request."""
+    hook, satellite, _ = installed(link=None, preroll_ms=1500)
+    for label in range(1, 30):
+        satellite.handle_audio(block(label))
+
+    satellite.wakeup(wake_word())
+
+    assert sum(said_ms(satellite)) == 150
+
+
+def test_the_setting_can_only_shorten_what_is_sent():
+    hook, satellite, _ = installed(link=None, preroll_ms=64)
+    for label in range(1, 6):
+        satellite.handle_audio(block(label))
+
+    satellite.wakeup(wake_word())
+
+    assert said(satellite) == [5]
+    assert said_ms(satellite) == [64]
+
+
+def test_an_engine_that_does_not_report_its_timing_gets_no_earlier_audio():
+    hook, satellite, _ = installed(link=None, preroll_ms=400)
+    satellite.handle_audio(block(1))
+
+    satellite.wakeup(SimpleNamespace(wake_word="Hey Jarvis"))
+
+    assert said(satellite) == []
 
 
 def test_without_arbitration_the_earlier_audio_is_still_sent():
@@ -307,6 +345,7 @@ def test_without_arbitration_the_earlier_audio_is_still_sent():
 
     assert calls(satellite, "wakeup") == ["Hey Jarvis"]
     assert said(satellite) == [4, 5]
+    assert said_ms(satellite) == [64, 64]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "unreachable", "link_lost"])
@@ -343,12 +382,9 @@ def test_the_rolling_buffer_keeps_only_recent_audio():
     for label in range(1, 101):  # 6.4 s
         satellite.handle_audio(block(label))
 
-    satellite.wakeup(wake_word())
-
-    sent = said(satellite)
-    assert sent[-1] == 100
-    assert sent == list(range(101 - len(sent), 101))
-    assert 1500 <= len(sent) * 64 < 1500 + 64
+    assert 1500 <= len(hook._recent) * 64 < 1500 + 64
+    assert hook._recent[-1] == block(100)
+    assert sum(len(chunk) for chunk in hook._recent_audio(1500)) == 1500 * 32
 
 
 def test_nothing_is_injected_into_a_stream_that_is_already_open():
@@ -387,7 +423,7 @@ def test_each_run_logs_its_timings(caplog):
     (line,) = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Run on")]
     # The model averages 5 outputs 30 ms apart, so it fires at least 150 ms after the wake word.
     assert "Run on camera_2 (Kitchen): wake word ended about " in line
-    assert line.endswith("sent 512 ms of earlier audio first (448 ms from before the detection, 64 ms while deciding).")
+    assert line.endswith("pre-roll starts 0 ms after wake word end, sent 214 ms of earlier audio first (150 ms from before the detection, 64 ms while deciding).")
     times = [part.split()[-1] for part in line.split(",")[:3]]
     ended, detected, started = [float(value[-6:]) for value in times]
     assert detected - ended == pytest.approx(0.150, abs=0.002)
@@ -401,7 +437,8 @@ def test_a_run_without_earlier_audio_says_so(caplog):
         satellite.wakeup(SimpleNamespace(wake_word="Hey Jarvis"))
 
     (line,) = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Run on")]
-    assert "wake word ended" not in line  # this engine does not expose its timing
+    assert "wake word ended about" not in line  # this engine does not expose its timing
+    assert "pre-roll starts at the detection" in line
     assert "sent 0 ms of earlier audio first" in line
 
 

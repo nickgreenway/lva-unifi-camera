@@ -1,6 +1,7 @@
 # BUILD: multiple cameras with "closest camera answers" arbitration
 
-Status: **design for review. No feature code has been written.**
+Status: **design reviewed, decisions recorded in section 4. Steps 1 and 1b of
+the plan are implemented; the hardware check (step 0) is still outstanding.**
 
 Goal: one instance of this project runs N UniFi Protect cameras. Each camera is
 its own Assist satellite in Home Assistant. When several cameras hear the same
@@ -43,7 +44,7 @@ camera mic --RTSP(S)--> ffmpeg --> FIFO --> PulseAudio source "camera_mic"
 | Piece | Standalone Docker | HA app (add-on) |
 |---|---|---|
 | Mic bridge | `audio-bridge/entrypoint.sh` (own container) | `rootfs/usr/local/bin/audio-bridge.sh` |
-| LVA | `ghcr.io/ohf-voice/linux-voice-assistant:latest` | same image, pinned `1.1.15`, as the base layer |
+| LVA | `ghcr.io/ohf-voice/linux-voice-assistant:latest` | same image, pinned (`1.1.15` upstream, `1.1.18` on this branch), as the base layer |
 | Speaker bridge | `speaker-bridge/speaker-bridge.mjs` (own container) | `rootfs/opt/unifi-camera-voice/speaker-bridge.mjs` |
 | Supervisor | `docker-compose.yml` + `start.sh` | `rootfs/usr/local/bin/run-addon.sh` (one container, three processes) |
 | Config | `.env` + `ufp.json` | `/data/options.json` (schema in `config.yaml`) |
@@ -52,7 +53,7 @@ The two bridge scripts exist twice (standalone and add-on) and have already
 drifted slightly. Everything is hard-wired for exactly one camera: one FIFO,
 one source, one sink, one LVA process, one talkback session, ports 6053/6055.
 
-### 1.2 How LVA behaves (read from the 1.1.15 source)
+### 1.2 How LVA behaves (read from the 1.1.15 and 1.1.18 source)
 
 These are the facts the design depends on.
 
@@ -60,9 +61,10 @@ These are the facts the design depends on.
   ESPHome server, one device identity.
 - **Identity comes from the MAC address.** Device name is `lva-<mac>`; the
   friendly name is `CLIENT_NAME`. The add-on persists a MAC in
-  `/data/lva/device-mac` and forces it through a `sitecustomize.py` that
-  monkeypatches `getmac`. LVA 1.1.17 added a real `--mac-address` /
-  `MAC_ADDRESS` option "to run several instances on one machine".
+  `/data/lva/device-mac`. Upstream forces it on LVA 1.1.15 through a
+  `sitecustomize.py` that monkeypatches `getmac`. LVA 1.1.17 added a real
+  `--mac-address` / `MAC_ADDRESS` option "to run several instances on one
+  machine", which this branch now uses instead.
 - **Wake word runs in an audio thread** (`process_audio`). On detection it
   calls `VoiceSatelliteProtocol.wakeup(wake_word)`. With
   `LISTEN_DURING_WAKE_SOUND=1` (this project's default) that immediately plays
@@ -144,7 +146,8 @@ sees requests that satellites actually send.
 
 Run one unmodified LVA process per camera inside the existing all-in-one
 image, add one small arbiter process, and gate each LVA's `wakeup()` through
-the arbiter using the `sitecustomize.py` mechanism the add-on already uses.
+the arbiter from a `sitecustomize.py` on LVA's Python path, the mechanism
+upstream used for its MAC patch.
 
 ```text
                          one container
@@ -164,7 +167,7 @@ Alternatives considered:
 
 | Option | Verdict |
 |---|---|
-| **A. Hook stock LVA via `sitecustomize` (proposed)** | Smallest change. Reuses a mechanism already in the repo. Touches four LVA internals (listed in 3.5), all present in 1.1.15 and 1.1.18. Fails open if any is missing. |
+| **A. Hook stock LVA via `sitecustomize` (chosen)** | Smallest change. Reuses a mechanism upstream already relied on. Touches four LVA internals (listed in 3.5), all present in 1.1.15 and 1.1.18. Fails open if any is missing. |
 | B. Detect wake words ourselves and trigger LVA with the peripheral `start_listening` command | Uses only public APIs, but loses the wake phrase (so HA picks the default pipeline and skips its duplicate check), waits for a chime before streaming, and takes wake-word selection away from the HA UI. Rejected. |
 | C. Add a proper "wake gate" extension point to LVA upstream | The right long-term home. Worth proposing to OHF-Voice once this works, at which point the hook shrinks to a few lines. Not a prerequisite. |
 | D. One Python process importing LVA and running N satellites | Would re-implement LVA's 800-line `main()`. Far more coupling than A. Rejected. |
@@ -248,9 +251,9 @@ exits and the supervisor restarts it. Per-camera network problems (RTSP down,
 talkback refused) retry forever inside their own loop and do not exit.
 
 Standalone Docker: the three-container `docker-compose.yml` stays single
-camera and untouched. Multi-camera standalone runs the same all-in-one image
-with an `options.json` (see open question 1). This avoids implementing the
-feature twice in two diverging sets of scripts.
+camera and untouched. Multi-camera is an add-on feature only. That avoids
+implementing it twice in two diverging sets of scripts; a standalone runner
+for the all-in-one image can be added later if someone needs it.
 
 ### 3.4 HA device identity per camera
 
@@ -274,9 +277,9 @@ first camera adopts it along with the existing preferences. After that
 identities are keyed by `id` only, so reordering the list never swaps devices.
 The existing HA device, its area and its automations survive.
 
-Identity delivery: keep the existing `LVA_MAC_ADDRESS` `sitecustomize` patch
-for LVA 1.1.15, and pass `MAC_ADDRESS` as well so newer LVA uses its native
-option. Bumping the pinned LVA is a separate decision (open question 3).
+Identity delivery: the pinned LVA is now 1.1.18, whose native `MAC_ADDRESS`
+option carries the persisted address. The `getmac` monkeypatch in
+`sitecustomize.py` is no longer needed for identity.
 
 ### 3.5 Arbitration flow
 
@@ -356,12 +359,18 @@ bridge  -> {"type":"presence","camera":"kitchen","person":true}
   `tie_margin_db`: the one whose camera currently sees a person wins; if that
   does not separate them, the higher score; then the earlier arrival; then
   list order. The result is deterministic.
-- **BUSY.** The winner holds the floor until its hook reports `idle`, plus
-  `echo_tail_ms`. Detections from any camera in the group are denied. This
-  covers three cases with one rule: a second camera's late copy of the same
-  utterance, any camera triggering on the reply audio, and follow-up turns.
-  The floor is also released if the winner disconnects, and after a hard
-  timeout, so a crashed process cannot silence the group.
+- **BUSY.** The winner holds the floor until its hook reports `idle`. If it
+  spoke, the group then stays quiet for a further `echo_tail_ms`. Detections
+  from any camera in the group are denied meanwhile. This covers any camera
+  triggering on the reply audio, and follow-up turns.
+- **Duplicate window.** For 2 s after a decision (the same value as HA's
+  cooldown) any further detection of that phrase in the group is denied as a
+  duplicate. This is what catches a slower stream's late copy of the same
+  utterance, even when the winner's pipeline ended at once.
+- **The floor cannot get stuck.** It is released if the winner disconnects,
+  if a granted camera reports nothing within 2 s (its LVA ignored the wake,
+  for example because it is muted), and after a hard timeout without any
+  report, so a crashed process cannot silence the group.
 - A camera that starts speaking without a wake word (an announcement) puts
   its group into BUSY for the same duration.
 - Groups are independent. Windows are per (group, phrase); the floor is per
@@ -434,7 +443,7 @@ built for them.
 
 ```text
 unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/
-  sitecustomize.py        existing; additionally imports ucv.lva_hook when enabled
+  sitecustomize.py        loads ucv.lva_hook when arbitration is enabled (step 4)
   ucv/config.py           options.json -> normalised cameras        (pure, tested)
   ucv/scoring.py          RMS, dBFS, score formula                  (pure, tested)
   ucv/arbitration.py      state machine with injected clock         (pure, tested)
@@ -451,29 +460,18 @@ with `python3 -m pytest tests/` and no Docker. CI gains one job for them.
 
 ## 4. Open questions
 
-Decisions needed from review:
+Decided in review:
 
-1. **Where will this run?** HA OS add-on, or standalone Docker on another
-   host? If standalone, I will add a small persistent runner for the
-   all-in-one image (today only `test-addon.sh --run` does that, and it
-   deletes its data on exit). I propose not to build multi-camera into the
-   three-container Compose stack.
-2. **Is hooking stock LVA acceptable** (option A), with a proposal to
-   OHF-Voice for a proper extension point later (option C)?
-3. **Bump the pinned LVA from 1.1.15 to 1.1.18?** It brings native
-   `--mac-address`, microphone reconnects, the wake phrase on follow-up
-   turns, and cleaner handling of `duplicate_wake_up_detected`. It would be
-   its own commit, verified by the smoke test. The hook works on both.
-4. **Are other Assist satellites within earshot of these cameras?** If yes,
-   they will normally beat the cameras to HA because of RTSP latency, and
-   occasionally both will answer when the delay exceeds HA's 2 s cooldown.
-   That exists upstream today; arbitration neither fixes nor causes it.
-5. **Presence source:** Protect events as proposed, and are smart-detection
-   zones per room acceptable?
-6. **Four cameras as the first limit** (fixed by the ports the add-on
-   declares)?
+| # | Question | Decision |
+|---|---|---|
+| 1 | Where does this run? | As a Home Assistant add-on. Multi-camera is built for the add-on only. |
+| 2 | Hook stock LVA, or maintain a modified copy? | Hook it (option A). The hook is small and falls back to stock behaviour if a future LVA no longer fits. A proper extension point can be proposed to OHF-Voice later. |
+| 3 | Bump the pinned LVA from 1.1.15 to 1.1.18? | Yes. Done as its own commit, verified by the smoke test. |
+| 4 | Other Assist satellites within earshot? | None, so HA's cooldown only ever sees the cameras. |
+| 5 | Presence source? | Protect smart-detect events, with detection zones drawn per room. |
+| 6 | Camera limit? | Four in the first version. |
 
-To be answered by measurement in step 0, not by opinion:
+Still open, to be answered by measurement in step 0, not by opinion:
 
 7. **Does the AI 360 work at all with this stack?** Upstream is only tested
    on the G4 Instant. To verify: RTSP audio codec and level, speaker support
@@ -508,14 +506,15 @@ behaviour intact until the feature is switched on by configuration.
 | # | Step | Verifies with |
 |---|---|---|
 | 0 | **Hardware check, no feature code.** Run the unmodified add-on image against one AI 360, then the other (`./test-addon.sh --run`). Record both mic sources at once while speaking from marked positions; measure level difference, stream skew and round-trip latency. Answers questions 7 to 10. | Measurements written into this file. |
-| 1 | **Arbitration core and tests.** `ucv/scoring.py`, `ucv/arbitration.py`, `tests/`, CI job. No runtime change. | `python3 -m pytest tests/` |
+| 1 | **Arbitration core and tests.** `ucv/scoring.py`, `ucv/arbitration.py`, `tests/`, CI job. No runtime change. **Done.** | `python3 -m pytest tests/` |
+| 1b | **Bump the pinned LVA to 1.1.18** and use its native `MAC_ADDRESS` option for the persisted identity. **Done.** | `./test-addon.sh` |
 | 2 | **Config normalisation.** `ucv/config.py` with tests; `config.yaml` schema, translations and example for `cameras` and `arbitration`. Legacy path still the only one wired up. | Unit tests, add-on linter, existing smoke test. |
 | 3 | **Multi-instance plumbing.** N sources and sinks, N RTSP readers, N LVA processes with identity, ports and preferences, N talkback sessions, identity migration. Cameras now work as independent satellites with HA's first-come behaviour. | Smoke test extended to two cameras: distinct device names, stable across restart, no secrets in logs. |
 | 4 | **Arbiter daemon and LVA hook.** Deferred wake, score, state reporting, fail-open. | Hook unit tests against a fake socket; smoke test asserts the hook reports active on the pinned LVA; real two-camera test. |
 | 5 | **Presence tie-break** from Protect events. | Unit tests for the tie rules; decision log on hardware. |
 | 6 | **Echo tail, follow-up delay, pre-roll.** | Decision log on hardware; a follow-up question round trip. |
 | 7 | **Docs and release.** README, DOCS.md, calibration guide (stand between the cameras, read the decision log, set `gain_offset_db`), CHANGELOG, version `0.2.0`. | Add-on linter and version check. |
-| 8 | **Optional.** Standalone runner for the all-in-one image; LVA version bump; upstream pull request built from steps 1 to 7; extension-point proposal to OHF-Voice. | |
+| 8 | **Optional.** Upstream pull request built from steps 1 to 7; extension-point proposal to OHF-Voice; standalone runner for the all-in-one image if anyone needs it. | |
 
 Step 0 gates everything after step 1. If the AI 360 levels its microphone,
 the score in step 1 changes before any plumbing is built on it.
@@ -524,9 +523,11 @@ the score in step 1 changes before any plumbing is built on it.
 
 ## 6. Test plan for the arbitration logic
 
-`ucv/arbitration.py` takes a clock and emits decisions; it does no I/O. Tests
-feed it detections with explicit timestamps and scores and assert on the
-decisions and their timing.
+`ucv/arbitration.py` is given the current time on every call and returns
+decisions; it does no I/O and reads no clock. Tests feed it detections with
+explicit timestamps and scores and assert on the decisions and their timing.
+Scenarios 1 to 17 are implemented in `tests/test_arbitration.py`; 18 arrives
+with the hook in step 4.
 
 | # | Scenario | Expected |
 |---|---|---|

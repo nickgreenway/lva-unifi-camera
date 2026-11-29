@@ -13,9 +13,15 @@ privileged:
 ports:
   "6053/tcp": 6053
   "6055/tcp": 6055
+  "6063/tcp": 6063
+  "6073/tcp": 6073
+  "6083/tcp": 6083
 ports_description:
-  "6053/tcp": ESPHome API
-  "6055/tcp": Linux Voice Assistant peripheral API
+  "6053/tcp": ESPHome API (first camera)
+  "6055/tcp": Linux Voice Assistant peripheral API (first camera)
+  "6063/tcp": ESPHome API (second camera)
+  "6073/tcp": ESPHome API (third camera)
+  "6083/tcp": ESPHome API (fourth camera)
 options:
   rtsp_url: ""
   protect_camera: ""
@@ -26,13 +32,33 @@ options:
   client_name: unifi-camera-satellite
   mic_rate: 16000
   debug_logging: false
+  cameras: []
+  arbitration: {}
 schema:
-  rtsp_url: str
-  protect_camera: str
+  rtsp_url: str?
+  protect_camera: str?
   protect_controller: str
   protect_username: str
   protect_password: password
   verify_tls: bool
-  client_name: str
+  client_name: str?
   mic_rate: int
   debug_logging: bool
+  wake_model: str?
+  cameras:
+    - id: match(^[a-z0-9_]{1,24}$)
+      name: str
+      rtsp_url: str
+      protect_camera: str
+      group: str?
+      gain_offset_db: float?
+  arbitration:
+    enabled: bool?
+    window_ms: int(50,2000)?
+    tie_margin_db: float(0,12)?
+    confidence_weight_db: float(0,24)?
+    energy_window_ms: int(200,2000)?
+    echo_tail_ms: int(0,10000)?
+    presence: list(protect|none)?
+    presence_hold_s: int(0,120)?
+    log_decisions: bool?

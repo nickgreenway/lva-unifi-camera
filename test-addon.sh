@@ -19,12 +19,14 @@ usage() {
 Usage: ./test-addon.sh [--smoke | --run OPTIONS_JSON]
 
   --smoke             Build the add-on and verify all processes start using
-                      unreachable test endpoints. This is the default.
+                      unreachable test endpoints, first with one camera and
+                      then with two. This is the default.
   --run OPTIONS_JSON  Build and run against real settings in Home Assistant's
                       options.json format. Press Ctrl+C to stop.
 
 Environment overrides:
-  ADDON_ESPHOME_PORT    Host port mapped to container port 6053 (default 16053)
+  ADDON_ESPHOME_PORT    Host port mapped to container port 6053 (default 16053).
+                        Further cameras follow at +10, +20 and +30.
   ADDON_PERIPHERAL_PORT Host port mapped to container port 6055 (default 16055)
   ADDON_TEST_IMAGE      Local Docker image name
 EOF
@@ -62,14 +64,81 @@ prepare_data() {
     chmod 700 "$DATA_DIR"
 }
 
+fail() {
+    if [[ -n "$CONTAINER_ID" ]]; then
+        docker logs "$CONTAINER_ID" >&2 || true
+    fi
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+# Replace any running test container with a fresh one on the same data.
+start_container() {
+    if [[ -n "$CONTAINER_ID" ]]; then
+        docker rm -f "$CONTAINER_ID" >/dev/null
+    fi
+    CONTAINER_ID="$(docker run -d -v "$DATA_DIR:/data" "$IMAGE")"
+}
+
+# wait_for_logs LABEL PATTERN... : every pattern must appear within 60 seconds.
+# A pattern starting with "[" is a camera label followed by a basic regex.
+wait_for_logs() {
+    local label="$1"
+    local pattern logs missing
+    shift
+
+    for _ in $(seq 1 60); do
+        docker inspect --format '{{.State.Running}}' "$CONTAINER_ID" | grep -qx true ||
+            fail "Add-on exited during ${label}."
+
+        logs="$(docker logs "$CONTAINER_ID" 2>&1)"
+        missing=
+        for pattern in "$@"; do
+            if [[ "$pattern" == \[* ]]; then
+                grep -q "^\\${pattern}" <<<"$logs" || missing="$pattern"
+            else
+                grep -qF -- "$pattern" <<<"$logs" || missing="$pattern"
+            fi
+        done
+        [[ -z "$missing" ]] && return 0
+        sleep 1
+    done
+
+    fail "Timed out waiting for ${label}; missing: ${missing}"
+}
+
+# Neither the Protect password nor an RTSP URL may ever reach the log.
+assert_no_secrets() {
+    local logs
+    logs="$(docker logs "$CONTAINER_ID" 2>&1)"
+
+    ! grep -q 'smoke-test-secret' <<<"$logs" ||
+        fail 'Add-on exposed the configured password in its log.'
+    ! grep -q -e 'smoke-stream-secret' -e 'rtsp://' <<<"$logs" ||
+        fail 'Add-on exposed a configured RTSP URL in its log.'
+}
+
+# device_name CAMERA_ID : the ESPHome device name logged for that camera
+# (pass an empty id for the single-camera configuration).
+device_name() {
+    local prefix=
+    [[ -n "$1" ]] && prefix="\\[$1\\] "
+
+    docker logs "$CONTAINER_ID" 2>&1 |
+        sed -nE "s/^${prefix}.*Device name: (lva-[[:xdigit:]]+)\$/\\1/p" |
+        tail -1
+}
+
 case "$MODE" in
     --smoke)
         [[ $# -le 1 ]] || { usage >&2; exit 1; }
         build_image
         prepare_data
+
+        # Phase 1: the single-camera configuration every existing install uses.
         cat >"$DATA_DIR/options.json" <<'EOF'
 {
-  "rtsp_url": "rtsp://127.0.0.1:8554/test",
+  "rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret",
   "protect_camera": "Test Camera",
   "protect_controller": "127.0.0.1:8443",
   "protect_username": "test-user",
@@ -82,73 +151,93 @@ case "$MODE" in
 EOF
         chmod 600 "$DATA_DIR/options.json"
 
-        CONTAINER_ID="$(docker run -d -v "$DATA_DIR:/data" "$IMAGE")"
-        for _ in $(seq 1 30); do
-            if ! docker inspect --format '{{.State.Running}}' "$CONTAINER_ID" |
-                grep -qx true; then
-                docker logs "$CONTAINER_ID" >&2
-                printf 'Add-on exited during startup.\n' >&2
-                exit 1
-            fi
+        start_container
+        wait_for_logs "single-camera startup" \
+            'virtual microphone is ready' \
+            'Server started (host=0.0.0.0, port=6053)' \
+            'Starting UniFi Protect speaker talkback bridge' \
+            'Device name: lva-'
+        assert_no_secrets
+        FIRST_DEVICE_NAME="$(device_name '')"
+        [[ -n "$FIRST_DEVICE_NAME" ]] ||
+            fail 'Unable to determine the initial ESPHome device name.'
 
-            LOGS="$(docker logs "$CONTAINER_ID" 2>&1)"
-            if grep -q 'virtual microphone is ready' <<<"$LOGS" &&
-                grep -q 'Server started (host=0.0.0.0, port=6053)' <<<"$LOGS" &&
-                grep -q 'Starting UniFi Protect speaker talkback bridge' <<<"$LOGS"; then
-                if grep -q 'smoke-test-secret' <<<"$LOGS"; then
-                    printf 'Add-on exposed a configured secret in its log.\n' >&2
-                    exit 1
-                fi
-                FIRST_DEVICE_NAME="$(
-                    sed -nE 's/^.*Device name: (lva-[[:xdigit:]]+)$/\1/p' <<<"$LOGS" |
-                        tail -1
-                )"
-                [[ -n "$FIRST_DEVICE_NAME" ]] || {
-                    docker logs "$CONTAINER_ID" >&2
-                    printf 'Unable to determine the initial ESPHome device name.\n' >&2
-                    exit 1
-                }
-                break
-            fi
-            sleep 1
-        done
+        start_container
+        wait_for_logs "single-camera restart" 'Device name: lva-'
+        [[ "$(device_name '')" == "$FIRST_DEVICE_NAME" ]] ||
+            fail "ESPHome device identity changed after restart: ${FIRST_DEVICE_NAME} -> $(device_name '')"
+        printf 'Single-camera smoke and restart tests passed.\n'
 
-        [[ -n "$FIRST_DEVICE_NAME" ]] || {
-            docker logs "$CONTAINER_ID" >&2
-            printf 'Timed out waiting for add-on startup.\n' >&2
-            exit 1
-        }
+        # Phase 2: switch the same installation to two cameras.
+        cat >"$DATA_DIR/options.json" <<'EOF'
+{
+  "rtsp_url": "",
+  "protect_camera": "",
+  "protect_controller": "127.0.0.1:8443",
+  "protect_username": "test-user",
+  "protect_password": "smoke-test-secret",
+  "verify_tls": false,
+  "client_name": "test-satellite",
+  "mic_rate": 16000,
+  "debug_logging": false,
+  "cameras": [
+    {
+      "id": "living_room",
+      "name": "Living Room Test",
+      "rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret-1",
+      "protect_camera": "Test Camera 1"
+    },
+    {
+      "id": "kitchen",
+      "name": "Kitchen Test",
+      "rtsp_url": "rtsp://127.0.0.1:8554/smoke-stream-secret-2",
+      "protect_camera": "Test Camera 2"
+    }
+  ],
+  "arbitration": {}
+}
+EOF
 
-        docker rm -f "$CONTAINER_ID" >/dev/null
-        CONTAINER_ID="$(docker run -d -v "$DATA_DIR:/data" "$IMAGE")"
-        for _ in $(seq 1 30); do
-            if ! docker inspect --format '{{.State.Running}}' "$CONTAINER_ID" |
-                grep -qx true; then
-                docker logs "$CONTAINER_ID" >&2
-                printf 'Add-on exited during restart.\n' >&2
-                exit 1
-            fi
+        start_container
+        wait_for_logs "two-camera startup" \
+            '2 virtual microphones are ready' \
+            '[living_room] .*Server started (host=0.0.0.0, port=6053)' \
+            '[kitchen] .*Server started (host=0.0.0.0, port=6063)' \
+            '[living_room] .*Device name: lva-' \
+            '[kitchen] .*Device name: lva-' \
+            'Starting UniFi Protect speaker talkback bridge'
+        assert_no_secrets
+        LIVING_DEVICE_NAME="$(device_name living_room)"
+        KITCHEN_DEVICE_NAME="$(device_name kitchen)"
 
-            LOGS="$(docker logs "$CONTAINER_ID" 2>&1)"
-            SECOND_DEVICE_NAME="$(
-                sed -nE 's/^.*Device name: (lva-[[:xdigit:]]+)$/\1/p' <<<"$LOGS" |
-                    tail -1
+        [[ "$LIVING_DEVICE_NAME" == "$FIRST_DEVICE_NAME" ]] ||
+            fail "The first camera did not keep the single-camera identity: ${FIRST_DEVICE_NAME} -> ${LIVING_DEVICE_NAME}"
+        [[ -n "$KITCHEN_DEVICE_NAME" && "$KITCHEN_DEVICE_NAME" != "$LIVING_DEVICE_NAME" ]] ||
+            fail 'The two cameras do not have distinct ESPHome device names.'
+
+        # Each assistant must be recording from its own virtual microphone.
+        MIC_READERS=0
+        for _ in $(seq 1 15); do
+            MIC_READERS="$(
+                docker exec -e PULSE_SERVER=unix:/run/pulse/native "$CONTAINER_ID" \
+                    pactl list source-outputs short | awk '{print $2}' | sort -u | wc -l
             )"
-            if [[ -n "$SECOND_DEVICE_NAME" ]]; then
-                [[ "$SECOND_DEVICE_NAME" == "$FIRST_DEVICE_NAME" ]] || {
-                    printf 'ESPHome device identity changed after restart: %s -> %s\n' \
-                        "$FIRST_DEVICE_NAME" "$SECOND_DEVICE_NAME" >&2
-                    exit 1
-                }
-                printf 'Local add-on smoke and restart tests passed.\n'
-                exit 0
-            fi
+            (( MIC_READERS >= 2 )) && break
             sleep 1
         done
+        (( MIC_READERS >= 2 )) ||
+            fail "Expected both virtual microphones to have a reader; found ${MIC_READERS}."
 
-        docker logs "$CONTAINER_ID" >&2
-        printf 'Timed out waiting for the restarted add-on.\n' >&2
-        exit 1
+        start_container
+        wait_for_logs "two-camera restart" \
+            '[living_room] .*Device name: lva-' \
+            '[kitchen] .*Device name: lva-'
+        [[ "$(device_name living_room)" == "$LIVING_DEVICE_NAME" &&
+           "$(device_name kitchen)" == "$KITCHEN_DEVICE_NAME" ]] ||
+            fail 'A camera changed its ESPHome device identity after restart.'
+
+        printf 'Two-camera smoke, identity and restart tests passed.\n'
+        exit 0
         ;;
     --run)
         [[ $# -eq 2 ]] || { usage >&2; exit 1; }
@@ -170,6 +259,9 @@ EOF
             --cap-add SYS_NICE \
             --publish "${ESPHOME_PORT}:6053" \
             --publish "${PERIPHERAL_PORT}:6055" \
+            --publish "$((ESPHOME_PORT + 10)):6063" \
+            --publish "$((ESPHOME_PORT + 20)):6073" \
+            --publish "$((ESPHOME_PORT + 30)):6083" \
             --volume "$DATA_DIR:/data" \
             "$IMAGE"
         CONTAINER_ID=

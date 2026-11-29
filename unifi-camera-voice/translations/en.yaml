@@ -1,10 +1,10 @@
 configuration:
   rtsp_url:
     name: Camera RTSP(S) URL
-    description: Complete RTSP or RTSPS stream URL copied from UniFi Protect.
+    description: Single camera only. Complete RTSP or RTSPS stream URL copied from UniFi Protect. Leave empty when using the camera list.
   protect_camera:
     name: Protect camera name
-    description: Exact display name of the camera in UniFi Protect.
+    description: Single camera only. Exact display name of the camera in UniFi Protect. Leave empty when using the camera list.
   protect_controller:
     name: Protect controller
     description: Controller hostname or IP, with an optional HTTPS port.
@@ -19,7 +19,24 @@ configuration:
     description: Verify the Protect controller certificate against trusted CAs.
   client_name:
     name: Assist satellite name
-    description: Device name advertised by Linux Voice Assistant.
+    description: Single camera only. Device name advertised by Linux Voice Assistant.
+  cameras:
+    name: Cameras
+    description: >-
+      Several cameras, each its own Assist satellite. One entry per camera with
+      id (a short permanent label such as living_room), name (shown in Home
+      Assistant), rtsp_url and protect_camera. Optional: group and
+      gain_offset_db. Up to four. Leave empty to use the single camera fields.
+  wake_model:
+    name: Default wake word model
+    description: Wake word a new satellite starts with, for example hey_jarvis. It can be changed per satellite in Home Assistant.
+  arbitration:
+    name: Closest camera answers
+    description: >-
+      Settings for choosing which camera answers when several hear the wake
+      word: enabled, window_ms, tie_margin_db, confidence_weight_db,
+      energy_window_ms, echo_tail_ms, presence, presence_hold_s, log_decisions.
+      Leave empty for the defaults.
   mic_rate:
     name: Microphone sample rate
     description: Audio sample rate sent to Linux Voice Assistant. Keep 16000 unless required otherwise.
@@ -27,5 +44,8 @@ configuration:
     name: Debug logging
     description: Enable verbose Linux Voice Assistant diagnostics.
 network:
-  6053/tcp: ESPHome API
-  6055/tcp: Linux Voice Assistant peripheral API
+  6053/tcp: ESPHome API (first camera)
+  6055/tcp: Linux Voice Assistant peripheral API (first camera)
+  6063/tcp: ESPHome API (second camera)
+  6073/tcp: ESPHome API (third camera)
+  6083/tcp: ESPHome API (fourth camera)

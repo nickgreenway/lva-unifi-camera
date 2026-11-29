@@ -1,0 +1,24 @@
+{
+  "protect_controller": "PROTECT_CONTROLLER",
+  "protect_username": "LOCAL_USERNAME",
+  "protect_password": "LOCAL_PASSWORD",
+  "verify_tls": false,
+  "mic_rate": 16000,
+  "debug_logging": false,
+  "wake_model": "hey_jarvis",
+  "cameras": [
+    {
+      "id": "living_room",
+      "name": "Living Room Camera",
+      "rtsp_url": "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_1?enableSrtp",
+      "protect_camera": "Camera Name 1"
+    },
+    {
+      "id": "kitchen",
+      "name": "Kitchen Camera",
+      "rtsp_url": "rtsps://PROTECT_CONTROLLER:7441/STREAM_ID_2?enableSrtp",
+      "protect_camera": "Camera Name 2"
+    }
+  ],
+  "arbitration": {}
+}

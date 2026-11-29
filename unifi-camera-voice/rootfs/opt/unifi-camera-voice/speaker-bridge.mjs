@@ -5,11 +5,29 @@ import { ProtectClient } from "unifi-protect";
 
 const credentialsPath =
   process.env.UFP_CREDENTIALS_PATH ?? "/data/ufp.json";
-const cameraName = process.env.PROTECT_CAMERA;
-const monitor = process.env.TALKBACK_OUTPUT_MONITOR ?? "lva_out.monitor";
+const runtimeConfigPath = process.env.UCV_RUNTIME_CONFIG;
 const pulseServer = process.env.PULSE_SERVER ?? "unix:/run/pulse/native";
 const readinessPath = "/tmp/talkback-ready";
 const shutdown = new AbortController();
+
+// One talkback target per camera: the Protect camera to speak through and the
+// PulseAudio monitor carrying that camera's assistant output.
+const targets = runtimeConfigPath
+  ? JSON.parse(await readFile(runtimeConfigPath, "utf8")).cameras.map(
+      (camera) => ({
+        id: camera.id,
+        cameraName: camera.protect_camera,
+        monitor: `${camera.out_sink}.monitor`,
+      }),
+    )
+  : [
+      {
+        id: "default",
+        cameraName: process.env.PROTECT_CAMERA,
+        monitor: process.env.TALKBACK_OUTPUT_MONITOR ?? "lva_out.monitor",
+      },
+    ];
+const ready = new Set();
 
 async function* adtsFrames(source) {
   let buffered = Buffer.alloc(0);
@@ -58,8 +76,30 @@ async function* adtsFrames(source) {
   }
 }
 
-if (!cameraName) {
+if (targets.length === 0 || targets.some((target) => !target.cameraName)) {
   throw new Error("PROTECT_CAMERA is required");
+}
+
+// With several cameras, say which one a log line is about.
+function tag(target) {
+  return targets.length > 1
+    ? `[speaker-bridge] ${target.id}:`
+    : "[speaker-bridge]";
+}
+
+// The readiness file exists only while every camera has a talkback session.
+async function setReady(target, isReady) {
+  if (isReady) {
+    ready.add(target.id);
+  } else {
+    ready.delete(target.id);
+  }
+
+  if (ready.size === targets.length) {
+    await writeFile(readinessPath, "");
+  } else {
+    await rm(readinessPath, { force: true });
+  }
 }
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -73,113 +113,126 @@ const controller = new URL(
     : `https://${credentials.controller}`,
 ).host;
 
-while (!shutdown.signal.aborted) {
-  let parec;
-  let ffmpeg;
+// Each camera keeps its own session and reconnects on its own, so a camera
+// that is offline or misnamed never interrupts another camera's speech.
+async function runTalkback(target) {
+  while (!shutdown.signal.aborted) {
+    let parec;
+    let ffmpeg;
 
-  try {
-    await rm(readinessPath, { force: true });
-    await using client = await ProtectClient.connect({
-      host: controller,
-      username: credentials.username,
-      password: credentials.password,
-      verifyTls: credentials.verifyTls ?? false,
-      signal: shutdown.signal,
-    });
+    try {
+      await setReady(target, false);
+      await using client = await ProtectClient.connect({
+        host: controller,
+        username: credentials.username,
+        password: credentials.password,
+        verifyTls: credentials.verifyTls ?? false,
+        signal: shutdown.signal,
+      });
 
-    const camera = client.cameras.find(
-      (candidate) => candidate.name.toLowerCase() === cameraName.toLowerCase(),
-    );
-
-    if (!camera) {
-      throw new Error(`Camera "${cameraName}" was not found in UniFi Protect`);
-    }
-
-    if (!camera.config.featureFlags.hasSpeaker) {
-      throw new Error(`Camera "${camera.name}" does not report speaker support`);
-    }
-
-    const { channels, samplingRate } = camera.config.talkbackSettings;
-    console.log(
-      `[speaker-bridge] connected to "${camera.name}"; ` +
-        `streaming ${samplingRate} Hz, ${channels} channel AAC`,
-    );
-
-    parec = spawn(
-      "parec",
-      [
-        "--device",
-        monitor,
-        "--format=s16le",
-        "--rate=48000",
-        "--channels=2",
-        "--latency-msec=20",
-        "--raw",
-      ],
-      {
-        env: { ...process.env, PULSE_SERVER: pulseServer },
-        stdio: ["ignore", "pipe", "inherit"],
-      },
-    );
-
-    ffmpeg = spawn(
-      "ffmpeg",
-      [
-        "-hide_banner",
-        "-loglevel",
-        "warning",
-        "-f",
-        "s16le",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-i",
-        "pipe:0",
-        "-acodec",
-        "aac",
-        "-profile:a",
-        "aac_low",
-        "-avioflags",
-        "direct",
-        "-fflags",
-        "+flush_packets",
-        "-flush_packets",
-        "1",
-        "-ar",
-        String(samplingRate),
-        "-ac",
-        String(channels),
-        "-b:a",
-        "64k",
-        "-f",
-        "adts",
-        "-muxdelay",
-        "0",
-        "pipe:1",
-      ],
-      { stdio: ["pipe", "pipe", "inherit"] },
-    );
-
-    parec.stdout.pipe(ffmpeg.stdin);
-
-    await using session = await camera.talkback({ signal: shutdown.signal });
-    await writeFile(readinessPath, "");
-    await session.send(adtsFrames(ffmpeg.stdout), { signal: shutdown.signal });
-  } catch (error) {
-    if (!shutdown.signal.aborted) {
-      console.error(
-        `[speaker-bridge] ${error instanceof Error ? error.message : String(error)}`,
+      const camera = client.cameras.find(
+        (candidate) =>
+          candidate.name.toLowerCase() === target.cameraName.toLowerCase(),
       );
-    }
-  } finally {
-    await rm(readinessPath, { force: true });
-    parec?.kill("SIGTERM");
-    ffmpeg?.kill("SIGTERM");
-  }
 
-  if (!shutdown.signal.aborted) {
-    console.log("[speaker-bridge] reconnecting in 3 seconds");
-    await sleep(3000);
+      if (!camera) {
+        throw new Error(
+          `Camera "${target.cameraName}" was not found in UniFi Protect`,
+        );
+      }
+
+      if (!camera.config.featureFlags.hasSpeaker) {
+        throw new Error(
+          `Camera "${camera.name}" does not report speaker support`,
+        );
+      }
+
+      const { channels, samplingRate } = camera.config.talkbackSettings;
+      console.log(
+        `${tag(target)} connected to "${camera.name}"; ` +
+          `streaming ${samplingRate} Hz, ${channels} channel AAC`,
+      );
+
+      parec = spawn(
+        "parec",
+        [
+          "--device",
+          target.monitor,
+          "--format=s16le",
+          "--rate=48000",
+          "--channels=2",
+          "--latency-msec=20",
+          "--raw",
+        ],
+        {
+          env: { ...process.env, PULSE_SERVER: pulseServer },
+          stdio: ["ignore", "pipe", "inherit"],
+        },
+      );
+
+      ffmpeg = spawn(
+        "ffmpeg",
+        [
+          "-hide_banner",
+          "-loglevel",
+          "warning",
+          "-f",
+          "s16le",
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
+          "-i",
+          "pipe:0",
+          "-acodec",
+          "aac",
+          "-profile:a",
+          "aac_low",
+          "-avioflags",
+          "direct",
+          "-fflags",
+          "+flush_packets",
+          "-flush_packets",
+          "1",
+          "-ar",
+          String(samplingRate),
+          "-ac",
+          String(channels),
+          "-b:a",
+          "64k",
+          "-f",
+          "adts",
+          "-muxdelay",
+          "0",
+          "pipe:1",
+        ],
+        { stdio: ["pipe", "pipe", "inherit"] },
+      );
+
+      parec.stdout.pipe(ffmpeg.stdin);
+
+      await using session = await camera.talkback({ signal: shutdown.signal });
+      await setReady(target, true);
+      await session.send(adtsFrames(ffmpeg.stdout), {
+        signal: shutdown.signal,
+      });
+    } catch (error) {
+      if (!shutdown.signal.aborted) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`${tag(target)} ${reason}`);
+      }
+    } finally {
+      await setReady(target, false);
+      parec?.kill("SIGTERM");
+      ffmpeg?.kill("SIGTERM");
+    }
+
+    if (!shutdown.signal.aborted) {
+      console.log(`${tag(target)} reconnecting in 3 seconds`);
+      await sleep(3000);
+    }
   }
 }
+
+await rm(readinessPath, { force: true });
+await Promise.all(targets.map((target) => runTalkback(target)));

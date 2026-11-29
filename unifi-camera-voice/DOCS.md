@@ -316,6 +316,33 @@ With several cameras, each assistant's lines begin with its camera in
 brackets, such as `[camera_2]`, and the bridges name the camera they are
 reporting on.
 
+### An announcement plays its chime but not the message
+
+Home Assistant can send an announcement, or the opening line of a
+conversation it starts, as two files: a chime followed by the spoken message.
+The assistant used to ask for the message only after the chime had finished,
+and that late request could fail, leaving a chime, silence, and then an open
+microphone.
+
+With more than one camera configured, the add-on now fetches the message the
+moment the announcement arrives and plays it from a local copy. The log shows
+what was received and what happened to it:
+
+```text
+[camera_2] ... Announcement on camera_2 (Kitchen) has 2 files: [1] http://.../preannounce.mp3; [2] http://.../api/tts_proxy/....mp3
+[camera_2] ... Playing file 2 on camera_2 (Kitchen) from a local copy (48 kB in 1.3 s, HTTP 200, audio/mpeg).
+```
+
+If the message still does not play, the reason is on the line that replaces
+the second one, for example:
+
+```text
+[camera_2] ... File 2 on camera_2 (Kitchen) could not be fetched (HTTP 404 Not Found); letting the player try http://... itself.
+```
+
+An HTTP error or an empty body there means Home Assistant did not produce the
+audio, which points at the text-to-speech service rather than the camera.
+
 ### The add-on stops with a configuration error
 
 The log names the problem and the camera it concerns, for example

@@ -24,6 +24,7 @@ arbitration. Read it before touching that work, and keep it current.
 | `unifi-camera-voice/` | The HA app: `config.yaml` (options schema, version), `Dockerfile` (LVA base image, pinned), `rootfs/` (supervisor script, bridges, the `ucv` Python package), `translations/`, `DOCS.md`, `CHANGELOG.md` |
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in), `arbiter.py` (the socket service around the core), `lva_hook.py` (runs inside each LVA process). All unit-testable without Docker |
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/sitecustomize.py` | Arms `lva_hook` in LVA processes that have `UCV_CAMERA_ID` set |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/presence.mjs` | Person-detection logic for the tie-break, kept free of Protect and socket imports so `tests/js/` can test it |
 | `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path`. `tests/container/arbitration_probe.py` is not a pytest file: `test-addon.sh` runs it inside the image against the real LVA |
 | `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
 | `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
@@ -47,6 +48,7 @@ python3 scripts/check-addon-version.py origin/main # the CI version check, local
 bash -n start.sh test-addon.sh unifi-camera-voice/rootfs/usr/local/bin/*.sh   # shell syntax check
 python3 -m pytest tests/                 # unit tests for the pure Python in ucv/ (needs pytest, no Docker)
 python3 -m pytest tests/test_arbitration.py -k tie   # a subset
+node --test tests/js/                    # unit tests for the speaker bridge's presence logic
 ```
 
 CI (`.github/workflows/lint.yaml`) runs the version check and
@@ -98,6 +100,8 @@ unprefixed log lines. Every schema key needs a label and description in
   every wrapper falls back to the original method (the assistant wakes as
   stock LVA) if the hook, the arbitration service or the socket fails. Never
   import LVA modules at interpreter start; the hook installs on import.
+  The hook may delay or withhold a wake-up, but it must never drop or gate
+  audio of a run that is going ahead.
   Whenever the pinned version in the `Dockerfile` changes, re-read the
   wrapped methods in the new LVA source and run `./test-addon.sh`, whose
   probe drives the real `wakeup` through the hook.

@@ -113,6 +113,41 @@ const controller = new URL(
     : `https://${credentials.controller}`,
 ).host;
 
+// Reports when sound actually starts and stops flowing to a camera, so the log
+// shows which camera spoke. The monitor of an idle sink is digital silence.
+function watchPlayback(target, cameraName) {
+  const quietAfterMs = 700;
+  let startedAt = null;
+  let lastSoundAt = 0;
+
+  return (chunk) => {
+    const now = Date.now();
+    let sound = false;
+    for (let offset = 0; offset + 1 < chunk.length; offset += 64) {
+      if (Math.abs(chunk.readInt16LE(offset)) > 128) {
+        sound = true;
+        break;
+      }
+    }
+
+    if (sound) {
+      lastSoundAt = now;
+      if (startedAt === null) {
+        startedAt = now;
+        console.log(
+          `${tag(target)} playing on "${cameraName}" (from ${target.monitor})`,
+        );
+      }
+    } else if (startedAt !== null && now - lastSoundAt > quietAfterMs) {
+      const seconds = ((lastSoundAt - startedAt) / 1000).toFixed(1);
+      console.log(
+        `${tag(target)} finished playing on "${cameraName}" after ${seconds} s`,
+      );
+      startedAt = null;
+    }
+  };
+}
+
 // Each camera keeps its own session and reconnects on its own, so a camera
 // that is offline or misnamed never interrupts another camera's speech.
 async function runTalkback(target) {
@@ -210,6 +245,7 @@ async function runTalkback(target) {
       );
 
       parec.stdout.pipe(ffmpeg.stdin);
+      parec.stdout.on("data", watchPlayback(target, camera.name));
 
       await using session = await camera.talkback({ signal: shutdown.signal });
       await setReady(target, true);

@@ -327,9 +327,18 @@ request that produces speech. Watch the bridge while testing:
 docker compose logs -f speaker-bridge linux-voice-assistant
 ```
 
-The speaker bridge should log that it connected to the exact camera and show
-the camera-provided AAC format. If it repeatedly reconnects, check the local
-account, Full Management permission, camera name, and speaker support.
+The speaker bridge should log that it connected to the exact camera, the
+audio format it sends next to the one the camera asks for, and that its
+talkback test passed. If it repeatedly reconnects, check the local account,
+Full Management permission, camera name, and speaker support.
+
+Every playback is then logged with its level and what was sent to Protect:
+
+```text
+[speaker-bridge] playing on "Kitchen" (from lva_out.monitor)
+[speaker-bridge] finished playing on "Kitchen" after 3.4 s: peak -3.1 dBFS, RMS -17.8 dBFS; 89 AAC frames (27.4 kB) sent to Protect
+[speaker-bridge] talkback session to "Kitchen" closed after 11.6 s: sent 251 AAC frames (41.9 kB); it opened in 140 ms
+```
 
 ## Daily commands
 
@@ -456,6 +465,16 @@ appear hung. Re-run `./start.sh --configure` to restore known-working defaults.
 - Run `./start.sh --configure` after changing credentials.
 - Confirm the camera reports speaker support in `speaker-bridge` logs.
 
+### The bridge logs a playback but the camera stays silent
+
+The `finished playing` line says how loud the audio was and how much of it was
+sent. `NOTHING was sent to Protect`, or a `talkback session ... failed` line,
+means no talkback session could be opened. A level marked `very quiet` means
+the audio left the assistant almost silent: check the satellite's volume in
+Home Assistant. A normal level and frame count mean the audio reached Protect:
+check the camera's speaker volume there, and the bridge's startup line for a
+warning that the camera asks for a codec the bridge does not send.
+
 ### PulseAudio state appears stale
 
 First recreate the containers and shared runtime volume:
@@ -481,7 +500,9 @@ intend to reset LVA preferences/models.
 - Use wired Ethernet where possible and keep the Docker host/controller/camera
   on a low-latency LAN.
 - RTSP microphone input commonly adds roughly 1–2 seconds before processing.
-- The bridge keeps talkback connected and uses low-buffer capture/encoding, but
+- The bridge opens a talkback session when a sound starts, keeps it for a few
+  seconds after the last one, and uses low-buffer capture/encoding. Audio from
+  the moment the session is being opened is held and sent once it is up.
   Protect and camera firmware add their own latency.
 - Check host CPU pressure, packet loss, and repeated reconnects in both bridge
   logs.

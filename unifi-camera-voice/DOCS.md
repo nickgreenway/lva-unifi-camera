@@ -175,13 +175,20 @@ detector needs. "Pre-roll starts 0 ms after wake word end" confirms that
 nothing from before that moment was sent.
 
 Each assistant also logs what it plays, and the speaker bridge logs when
-sound actually reaches a camera:
+sound actually reaches a camera, how loud it was and what was sent to UniFi
+Protect:
 
 ```text
 [camera_2] ... Playback on camera_2 (Kitchen): wake chime -> ucv_camera_2_out
 [speaker-bridge] camera_2: playing on "Kitchen" (from ucv_camera_2_out.monitor)
-[speaker-bridge] camera_2: finished playing on "Kitchen" after 3.4 s
+[speaker-bridge] camera_2: finished playing on "Kitchen" after 3.4 s: peak -3.1 dBFS, RMS -17.8 dBFS; 89 AAC frames (27.4 kB) sent to Protect
+[speaker-bridge] camera_2: talkback session to "Kitchen" closed after 11.6 s: sent 251 AAC frames (41.9 kB); it opened in 140 ms
 ```
+
+Peak and RMS describe the audio the bridge encoded, where 0 dBFS is the
+loudest possible. Speech normally peaks between about -12 and 0 dBFS. A
+talkback session is opened when a sound starts and closed a few seconds after
+the last one, so a conversation normally shares one session.
 
 Person detection is logged when it starts and stops:
 
@@ -315,11 +322,38 @@ The log should show, in order:
 
 1. the private PulseAudio server and virtual microphone becoming ready;
 2. Linux Voice Assistant starting; and
-3. the speaker bridge connecting to the named camera.
+3. the speaker bridge connecting to the named camera, stating the audio
+   format it sends next to the one the camera asks for, and passing a
+   talkback test:
+
+```text
+[speaker-bridge] connected to "Kitchen"; sending AAC-LC in ADTS, 22050 Hz, 1 channel, 64 kb/s (the camera asks for aac, 22050 Hz, 1 channel, 16 bit) to the controller's talkback WebSocket /proxy/protect/api/ws/talkback
+[speaker-bridge] talkback test session opened in 180 ms; a session is opened for each playback
+```
 
 With several cameras, each assistant's lines begin with its camera in
 brackets, such as `[camera_2]`, and the bridges name the camera they are
 reporting on.
+
+### The log says a camera is playing, but nothing is heard
+
+Read the `finished playing` line for that playback:
+
+- `NOTHING was sent to Protect` or a `talkback session ... failed` line: the
+  bridge could not open a talkback session. The reason is on the `failed`
+  line; check the account's permission and that the camera is online.
+- A level marked `very quiet`, or a peak far below -30 dBFS: the audio left
+  the assistant almost silent. Check the satellite's media player volume in
+  Home Assistant.
+- A normal level and a normal number of frames sent: the audio reached UniFi
+  Protect, so look at the camera. Check its speaker volume in Protect, and
+  the startup line for a warning that the camera asks for a codec the bridge
+  does not send.
+
+Earlier versions opened one talkback session at start and kept it for as long
+as the add-on ran. On UniFi AI 360 cameras replies were heard for the first
+few minutes after a start and then no longer, with no error. A session is now
+opened for each playback instead.
 
 ### An announcement plays its chime but not the message
 

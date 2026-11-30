@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.11
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Fix cameras going silent a few minutes after the add-on starts while the
+  log still reported each playback. The speaker bridge held one talkback
+  session open for as long as it ran; it now opens a session when a sound
+  starts and closes it a few seconds after the last one.
+- Log the peak and RMS level of every playback and how much audio was sent to
+  UniFi Protect, and report each talkback session when it closes.
+- At start, log the audio format sent next to the one the camera asks for,
+  warn if the camera asks for a codec the bridge does not send, and test
+  talkback once.
+- Restart the encoder if a camera's talkback format changes while running.
+- A sound in the first five seconds after a start is no longer delayed: the
+  encoder used to read that much audio before producing any.
+
 ## 0.1.10
 
 Test build from the multi-camera fork. Not an upstream release.

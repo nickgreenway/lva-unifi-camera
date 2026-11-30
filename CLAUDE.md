@@ -25,7 +25,8 @@ arbitration. Read it before touching that work, and keep it current.
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/ucv/` | Multi-camera logic. `config.py` (options to cameras), `identity.py` (stable MAC and port per camera), `prepare.py` (called by `run-addon.sh`), `scoring.py` and `arbitration.py` (pure: no I/O, time passed in), `arbiter.py` (the socket service around the core), `lva_hook.py` (runs inside each LVA process), `media.py` (fetch-ahead for multi-file announcements, installed by the hook). All unit-testable without Docker |
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/python/sitecustomize.py` | Arms `lva_hook` in LVA processes that have `UCV_CAMERA_ID` set |
 | `unifi-camera-voice/rootfs/opt/unifi-camera-voice/presence.mjs` | Person-detection logic for the tie-break, kept free of Protect and socket imports so `tests/js/` can test it |
-| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path`. The scripts in `tests/container/` are not pytest files: `test-addon.sh` runs them inside the image against the real LVA (wake-up through the hook; a two-file announcement through the real player) |
+| `unifi-camera-voice/rootfs/opt/unifi-camera-voice/playback.mjs` | Speaker bridge logic with no I/O: when a playback starts and ends, its peak and RMS level, when a talkback session should be open, and the frame queue that feeds one. `speaker-bridge/playback.mjs` must stay an identical copy (a test checks it) |
+| `tests/` | pytest suite for `ucv/`; `conftest.py` puts the package on `sys.path`. The scripts in `tests/container/` are not pytest files: `test-addon.sh` runs them inside the image against the real LVA (wake-up through the hook; a two-file announcement through the real player) and the real speaker bridge (against a stand-in for Protect) |
 | `audio-bridge/`, `speaker-bridge/` | Standalone copies of the two bridges, one container each |
 | `docker-compose.yml`, `start.sh` | Standalone stack and its interactive setup |
 | `test-addon.sh` | Builds the add-on image and smoke-tests it |
@@ -48,7 +49,7 @@ python3 scripts/check-addon-version.py origin/main # the CI version check, local
 bash -n start.sh test-addon.sh unifi-camera-voice/rootfs/usr/local/bin/*.sh   # shell syntax check
 python3 -m pytest tests/                 # unit tests for the pure Python in ucv/ (needs pytest, no Docker)
 python3 -m pytest tests/test_arbitration.py -k tie   # a subset
-node --test tests/js/                    # unit tests for the speaker bridge's presence logic
+node --test tests/js/                    # unit tests for the speaker bridge's presence and playback logic
 ```
 
 CI (`.github/workflows/lint.yaml`) runs the version check and
@@ -61,8 +62,12 @@ processes start, that neither the password nor an RTSP URL appears in the log,
 that every ESPHome device name is identical after a restart, that camera 1
 keeps its identity when camera 2 is added, and that each assistant is reading
 its own virtual microphone. It then checks both assistants loaded the hook and
-connected to the arbitration service, and runs the arbitration probe. It does
-not prove audio works; that needs `--run` with real cameras.
+connected to the arbitration service, and runs the arbitration probe. The
+talkback probe then runs the real speaker bridge against a stand-in for
+Protect and checks that a sound opens a talkback session, that the audio
+arriving there is AAC at the camera's rate and not silent, and that the
+session is closed afterwards. None of this proves a camera plays the audio;
+that needs `--run` with real cameras.
 
 How the add-on starts: `run-addon.sh` runs `python -m ucv.prepare`, which
 validates `/data/options.json` and writes `/run/ucv/config.json` (cameras,
@@ -107,6 +112,12 @@ unprefixed log lines. Every schema key needs a label and description in
   wrapped methods in the new LVA source and run `./test-addon.sh`, whose
   probe drives the real `wakeup` through the hook.
 - **Pin versions in the add-on `Dockerfile`** (LVA, Node, `unifi-protect`).
+- **Do not hold a Protect talkback session open.** The speaker bridge opens
+  one when sound starts and closes it shortly after the sound stops. A
+  session kept for minutes went silent in the field with no error, and the
+  channel is write-only, so the bridge cannot detect it. Every playback must
+  keep its log line with level and frames sent: it is the only evidence of
+  what left the bridge.
 
 ## Conventions
 

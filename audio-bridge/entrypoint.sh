@@ -41,13 +41,20 @@ if ! pactl list sources short | awk '{print $2}' | grep -qx camera_mic; then
 fi
 echo "[audio-bridge] PulseAudio ready; virtual mic 'camera_mic' available."
 
+# ffmpeg prints the input URL when it fails. The URL holds the stream's secret,
+# so it is replaced before the line reaches the log.
+redact_urls() {
+    sed -u -E 's#rtsps?://[^[:space:]]+#<rtsp-url>#g'
+}
+
 # Feed the pipe source from the camera. Reconnect forever if the stream drops.
 while true; do
     echo "[audio-bridge] connecting to configured RTSP(S) stream"
     ffmpeg -hide_banner -loglevel warning -nostdin -y \
         -rtsp_transport tcp -fflags nobuffer -flags low_delay \
         -i "${RTSP_URL}" \
-        -vn -ac 1 -ar "${MIC_RATE}" -f s16le "${PULSE_DIR}/camera_mic.fifo" || true
+        -vn -ac 1 -ar "${MIC_RATE}" -f s16le "${PULSE_DIR}/camera_mic.fifo" \
+        2> >(redact_urls >&2) || true
     echo "[audio-bridge] ffmpeg stopped; reconnecting in 3s..."
     sleep 3
     kill -0 "$PA_PID" 2>/dev/null || { echo "[audio-bridge] PulseAudio died" >&2; exit 1; }

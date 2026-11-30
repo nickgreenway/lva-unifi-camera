@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+
+Test build from the multi-camera fork. Not an upstream release.
+
+- Add an icon and a logo, shown in Home Assistant's add-on list and on the
+  add-on's page.
+
 ## 0.1.11
 
 Test build from the multi-camera fork. Not an upstream release.

@@ -10,6 +10,6 @@ RUN apt-get update \
     && npm install --omit=dev unifi-protect@5.3.1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY speaker-bridge.mjs /app/speaker-bridge.mjs
+COPY speaker-bridge.mjs playback.mjs /app/
 
 ENTRYPOINT ["node", "/app/speaker-bridge.mjs"]

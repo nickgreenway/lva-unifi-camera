@@ -244,6 +244,14 @@ EOF
             /app/.venv/bin/python /tmp/playlist_probe.py ||
             fail 'The playlist probe failed.'
 
+        # The real speaker bridge against a stand-in for Protect: one talkback
+        # session per playback, and the audio that reaches Protect is not silent.
+        docker cp "$ROOT_DIR/tests/container/talkback_probe.mjs" \
+            "$CONTAINER_ID:/tmp/talkback_probe.mjs" >/dev/null
+        docker exec -e PULSE_SERVER=unix:/run/pulse/native "$CONTAINER_ID" \
+            node /tmp/talkback_probe.mjs ||
+            fail 'The talkback probe failed.'
+
         start_container
         wait_for_logs "two-camera restart" \
             '[camera_1] .*Device name: lva-' \
@@ -252,7 +260,7 @@ EOF
            "$(device_name camera_2)" == "$CAMERA_2_DEVICE_NAME" ]] ||
             fail 'A camera changed its ESPHome device identity after restart.'
 
-        printf 'Two-camera smoke, identity, arbitration, announcement and restart tests passed.\n'
+        printf 'Two-camera smoke, identity, arbitration, announcement, talkback and restart tests passed.\n'
         exit 0
         ;;
     --run)

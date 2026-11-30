@@ -3,6 +3,16 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import net from "node:net";
 import { ProtectClient } from "unifi-protect";
+import {
+  FrameQueue,
+  PRIMER_FRAMES,
+  PlaybackTracker,
+  SESSION_MAX_AGE_MS,
+  describeFormat,
+  formatBytes,
+  formatDbfs,
+  formatKey,
+} from "./playback.mjs";
 import { PresenceTracker } from "./presence.mjs";
 
 const credentialsPath =
@@ -12,6 +22,10 @@ const pulseServer = process.env.PULSE_SERVER ?? "unix:/run/pulse/native";
 // Set when person detection should feed the closest-camera tie-break.
 const presenceSocketPath = process.env.UCV_PRESENCE_SOCKET;
 const readinessPath = "/tmp/talkback-ready";
+const bitrateKbps = 64;
+// Where Protect accepts talkback audio. The address the bridge is given for a
+// session carries a token, so only this path is ever logged.
+const talkbackEndpoint = "/proxy/protect/api/ws/talkback";
 const shutdown = new AbortController();
 
 // One talkback target per camera: the Protect camera to speak through and the
@@ -91,7 +105,8 @@ function tag(target) {
     : "[speaker-bridge]";
 }
 
-// The readiness file exists only while every camera has a talkback session.
+// The readiness file exists only while every camera is signed in to Protect,
+// has passed its talkback test and is capturing audio.
 async function setReady(target, isReady) {
   if (isReady) {
     ready.add(target.id);
@@ -117,47 +132,152 @@ const controller = new URL(
     : `https://${credentials.controller}`,
 ).host;
 
-// Reports when sound actually starts and stops flowing to a camera, so the log
-// shows which camera spoke. The monitor of an idle sink is digital silence.
-function watchPlayback(target, cameraName) {
-  const quietAfterMs = 700;
-  let startedAt = null;
-  let lastSoundAt = 0;
+// Sends one camera's encoded audio to Protect. A talkback session is opened
+// when sound starts and closed shortly after it stops (see playback.mjs), and
+// every playback is logged with its level and what was sent, so the log shows
+// which camera spoke, how loud the audio was and whether it left the bridge.
+// The monitor of an idle sink is digital silence.
+function talkbackOutput(target, camera) {
+  const tracker = new PlaybackTracker();
+  const primer = [];
+  const sent = { frames: 0, bytes: 0 };
+  let current = null;
+  let retryAt = 0;
+  let playbackStart = null;
 
-  return (chunk) => {
-    const now = Date.now();
-    let sound = false;
-    for (let offset = 0; offset + 1 < chunk.length; offset += 64) {
-      if (Math.abs(chunk.readInt16LE(offset)) > 128) {
-        sound = true;
-        break;
+  function open(now, { primed }) {
+    const queue = new FrameQueue({
+      onDeliver: (frame) => {
+        sent.frames += 1;
+        sent.bytes += frame.length;
+      },
+    });
+    if (primed) {
+      for (const frame of primer) {
+        queue.push(frame);
       }
     }
 
-    if (sound) {
-      lastSoundAt = now;
-      if (startedAt === null) {
-        startedAt = now;
+    const session = { queue, connectedAt: null };
+    current = session;
+    session.done = (async () => {
+      try {
+        await using talkback = await camera.talkback({
+          signal: shutdown.signal,
+        });
+        session.connectedAt = Date.now();
+        await talkback.send(queue, { signal: shutdown.signal });
+
+        const seconds = ((Date.now() - session.connectedAt) / 1000).toFixed(1);
         console.log(
-          `${tag(target)} playing on "${cameraName}" (from ${target.monitor})`,
+          `${tag(target)} talkback session to "${camera.name}" closed after ` +
+            `${seconds} s: sent ${queue.deliveredFrames} AAC frames ` +
+            `(${formatBytes(queue.deliveredBytes)}); it opened in ` +
+            `${session.connectedAt - now} ms`,
+        );
+      } catch (error) {
+        queue.end();
+        retryAt = Date.now() + 1000;
+        if (!shutdown.signal.aborted) {
+          const reason = error instanceof Error ? error.message : String(error);
+          console.error(
+            `${tag(target)} talkback session to "${camera.name}" failed ` +
+              `after ${queue.deliveredFrames} AAC frames, with ` +
+              `${queue.waiting} not sent: ${reason}`,
+          );
+        }
+      } finally {
+        if (current === session) {
+          current = null;
+        }
+      }
+    })();
+  }
+
+  function release() {
+    const session = current;
+    current = null;
+    session?.queue.end();
+    return session?.done;
+  }
+
+  return {
+    get active() {
+      return tracker.active;
+    },
+
+    onPcm(chunk) {
+      const now = Date.now();
+      const { started, finished } = tracker.onPcm(chunk, now);
+
+      if (started) {
+        playbackStart = { ...sent };
+        console.log(
+          `${tag(target)} playing on "${camera.name}" (from ${target.monitor})`,
         );
       }
-    } else if (startedAt !== null && now - lastSoundAt > quietAfterMs) {
-      const seconds = ((lastSoundAt - startedAt) / 1000).toFixed(1);
-      console.log(
-        `${tag(target)} finished playing on "${cameraName}" after ${seconds} s`,
-      );
-      startedAt = null;
-    }
+
+      if (tracker.sessionWanted(now)) {
+        if (current === null && now >= retryAt) {
+          open(now, { primed: true });
+        } else if (
+          tracker.active &&
+          current?.connectedAt &&
+          now - current.connectedAt > SESSION_MAX_AGE_MS
+        ) {
+          // Long playback: carry on in a fresh session before this one ages.
+          release();
+          open(now, { primed: false });
+        }
+      } else if (current !== null) {
+        release();
+      }
+
+      if (finished) {
+        const frames = sent.frames - playbackStart.frames;
+        const bytes = sent.bytes - playbackStart.bytes;
+        const seconds = (finished.durationMs / 1000).toFixed(1);
+        const quiet =
+          finished.peakDbfs < -30
+            ? " (very quiet: check the assistant's volume)"
+            : "";
+        const delivery =
+          frames > 0
+            ? `${frames} AAC frames (${formatBytes(bytes)}) sent to Protect`
+            : "NOTHING was sent to Protect (no talkback session)";
+        console.log(
+          `${tag(target)} finished playing on "${camera.name}" after ` +
+            `${seconds} s: peak ${formatDbfs(finished.peakDbfs)}, ` +
+            `RMS ${formatDbfs(finished.rmsDbfs)}${quiet}; ${delivery}`,
+        );
+        playbackStart = null;
+      }
+    },
+
+    onFrame(frame) {
+      current?.queue.push(frame);
+      primer.push(frame);
+      if (primer.length > PRIMER_FRAMES) {
+        primer.shift();
+      }
+    },
+
+    close: release,
   };
 }
 
-// Each camera keeps its own session and reconnects on its own, so a camera
-// that is offline or misnamed never interrupts another camera's speech.
+// Each camera keeps its own Protect connection and reconnects on its own, so a
+// camera that is offline or misnamed never interrupts another camera's speech.
 async function runTalkback(target) {
   while (!shutdown.signal.aborted) {
     let parec;
     let ffmpeg;
+    let output;
+    let formatTimer;
+    const stopCapture = () => {
+      parec?.kill("SIGTERM");
+      ffmpeg?.kill("SIGTERM");
+    };
 
     try {
       await setReady(target, false);
@@ -186,10 +306,31 @@ async function runTalkback(target) {
         );
       }
 
-      const { channels, samplingRate } = camera.config.talkbackSettings;
+      const expected = camera.config.talkbackSettings;
+      const { channels, samplingRate } = expected;
+      const format = describeFormat(expected, bitrateKbps);
+      const encoderFormat = formatKey(expected);
       console.log(
-        `${tag(target)} connected to "${camera.name}"; ` +
-          `streaming ${samplingRate} Hz, ${channels} channel AAC`,
+        `${tag(target)} connected to "${camera.name}"; sending ` +
+          `${format.sending} (the camera asks for ${format.asked}) to the ` +
+          `controller's talkback WebSocket ${talkbackEndpoint}`,
+      );
+      if (!format.codecMatches) {
+        console.error(
+          `${tag(target)} WARNING: "${camera.name}" asks for a codec this ` +
+            "bridge does not send; the camera may accept the audio and " +
+            "stay silent",
+        );
+      }
+
+      // Prove now that talkback is permitted, not at the first reply.
+      const testStarted = Date.now();
+      {
+        await using _test = await camera.talkback({ signal: shutdown.signal });
+      }
+      console.log(
+        `${tag(target)} talkback test session opened in ` +
+          `${Date.now() - testStarted} ms; a session is opened for each playback`,
       );
 
       parec = spawn(
@@ -215,6 +356,13 @@ async function runTalkback(target) {
           "-hide_banner",
           "-loglevel",
           "warning",
+          // Raw PCM needs no analysis. Without these ffmpeg reads about five
+          // seconds of input before it produces anything, so a sound in the
+          // first seconds after a start arrived late and all at once.
+          "-probesize",
+          "32",
+          "-analyzeduration",
+          "0",
           "-f",
           "s16le",
           "-ar",
@@ -238,7 +386,7 @@ async function runTalkback(target) {
           "-ac",
           String(channels),
           "-b:a",
-          "64k",
+          `${bitrateKbps}k`,
           "-f",
           "adts",
           "-muxdelay",
@@ -248,23 +396,49 @@ async function runTalkback(target) {
         { stdio: ["pipe", "pipe", "inherit"] },
       );
 
+      const capture = talkbackOutput(target, camera);
+      output = capture;
       parec.stdout.pipe(ffmpeg.stdin);
-      parec.stdout.on("data", watchPlayback(target, camera.name));
+      parec.stdout.on("data", (chunk) => capture.onPcm(chunk));
+      shutdown.signal.addEventListener("abort", stopCapture, { once: true });
 
-      await using session = await camera.talkback({ signal: shutdown.signal });
+      // Protect can change what a camera expects while the bridge runs. The
+      // encoder is restarted between playbacks when it does.
+      let formatChanged = false;
+      formatTimer = setInterval(() => {
+        if (
+          !capture.active &&
+          formatKey(camera.config.talkbackSettings) !== encoderFormat
+        ) {
+          formatChanged = true;
+          stopCapture();
+        }
+      }, 5000);
+
       await setReady(target, true);
-      await session.send(adtsFrames(ffmpeg.stdout), {
-        signal: shutdown.signal,
-      });
+      for await (const frame of adtsFrames(ffmpeg.stdout)) {
+        capture.onFrame(frame);
+      }
+
+      if (formatChanged) {
+        throw new Error(
+          `"${camera.name}" changed its talkback format; restarting the encoder`,
+        );
+      }
+      if (!shutdown.signal.aborted) {
+        throw new Error("The audio capture or encoder stopped");
+      }
     } catch (error) {
       if (!shutdown.signal.aborted) {
         const reason = error instanceof Error ? error.message : String(error);
         console.error(`${tag(target)} ${reason}`);
       }
     } finally {
+      clearInterval(formatTimer);
+      shutdown.signal.removeEventListener("abort", stopCapture);
       await setReady(target, false);
-      parec?.kill("SIGTERM");
-      ffmpeg?.kill("SIGTERM");
+      stopCapture();
+      await output?.close();
     }
 
     if (!shutdown.signal.aborted) {

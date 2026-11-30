@@ -168,7 +168,7 @@ upstream used for its MAC patch.
  │    └─ ucv.lva_hook: score + "may I wake?" ──┐                    │
  │ arbiter (1)  ── Unix socket, pure decision core  <───┤           │
  │ speaker-bridge (1 Node process)                      │           │
- │    ├─ one Protect login, N talkback sessions         │           │
+ │    ├─ a talkback session per playback, per camera    │           │
  │    └─ person-detect events ── presence ──────────────┘           │
  └──────────────────────────────────────────────────────────────────┘
 ```
@@ -253,7 +253,7 @@ Rules, implemented once in `ucv/config.py` and unit tested:
 | ffmpeg RTSP reader | N | Same command as today, one reconnect loop per camera. One camera dropping does not disturb the others. |
 | Arbiter | 0 or 1 | Only when arbitration is enabled. Python standard library only. |
 | LVA | N | Stock entrypoint, per-process environment (see 3.4). |
-| Speaker bridge | 1 | One process, one independent loop per camera holding `Protect login -> parec -> ffmpeg -> talkback`, exactly the single-camera loop repeated. A camera that is offline or misnamed never interrupts another. Step 5 moves these onto one shared login together with the `client.events()` loop for presence. |
+| Speaker bridge | 1 | One process, one independent loop per camera holding `Protect login -> parec -> ffmpeg`, exactly the single-camera loop repeated, and opening a talkback session for each playback (see 3.8, "Silent talkback"). A camera that is offline or misnamed never interrupts another. Step 5 moves these onto one shared login together with the `client.events()` loop for presence. |
 
 Failure policy stays as it is: if a required process exits, the container
 exits and the supervisor restarts it. Per-camera network problems (RTSP down,
@@ -575,6 +575,61 @@ Announcements made of two files (build 0.1.8):
   late; switch off mpv's youtube-dl retry so real errors are visible. If Home
   Assistant refuses even the immediate request, the log now says so plainly.
 
+Silent talkback (builds 0.1.7 to 0.1.10):
+
+- Symptom: neither the wake chime nor replies were audible on either camera,
+  while the log showed every playback reaching the bridge and no error.
+  Home Assistant's own Protect integration could still play through the same
+  speaker at the same time.
+- What was ruled out. The talkback path in the bridge was unchanged since the
+  build that was heard; the only bridge change in between was the separate
+  person-detection connection. Nothing lowers the level: ducking only touches
+  the music player, replies use the announcement player, and the echo guard
+  only withholds wake-ups. The older single-camera add-on was stopped. Home
+  Assistant's camera speaker entity was not used until two hours after the
+  silence began. Media that failed to download ("youtube-dl failed") never
+  reached the bridge and is a separate matter.
+- What the timeline shows. Every playback known to have been heard happened
+  within about five minutes of the bridge opening its talkback session (the
+  last one 4.5 minutes after). Every playback reported silent came later in
+  the life of a session (7.7 minutes or more).
+- Conclusion, inferred and not proven: a talkback session held open stops
+  producing sound after a few minutes while the WebSocket stays up and keeps
+  accepting audio. The library documents the channel as write-only with no
+  acknowledgements, so the bridge cannot tell. Protect's own clients open a
+  session per use.
+- Fix: the bridge keeps its Protect login, capture and encoder running, but
+  opens a talkback session when sound starts and closes it 8 s after the last
+  sound, so a chime, a reply and a follow-up share one. Frames produced while
+  the session connects are queued and sent once it is up. A session carrying
+  sound for more than two minutes is replaced. Talkback is tested once at
+  start so a permission problem still shows immediately.
+- To confirm on hardware: restart the add-on, check a reply is heard at once
+  and again after ten minutes. If it is silent again, the per-playback log
+  now separates the cases: level too low, nothing sent, or sent and not
+  played (which would point at the format the camera asks for, logged at
+  start, or at the camera itself).
+- Also found: the encoder read about five seconds of input before producing
+  anything, so a sound in the first seconds after a start arrived late and in
+  one burst. Fixed with `-probesize 32 -analyzeduration 0`.
+- The kitchen camera reported 24000 Hz at one start and 22050 Hz at the
+  others. The bridge now restarts its encoder if the format changes while it
+  runs.
+
+The wake chime in the speech-to-text stream:
+
+- With nothing said after the wake word, Home Assistant sent the chime (as
+  picked up by the camera microphone) or room noise to speech-to-text, and
+  Whisper returned invented text such as "Okay." and "What?".
+- The add-on cannot remove the chime from the microphone stream: that would
+  mean gating audio of a run that is going ahead, which would also cut the
+  start of a command spoken over it.
+- Measured against the Whisper service with the assistant's own chime file:
+  without a voice-activity filter, a chime-only clip gave "." and a
+  noise-only clip gave "Thank you."; with `--vad-filter` both gave nothing,
+  and a command with the chime on top was transcribed unchanged. The filter
+  belongs in the speech-to-text service, not here.
+
 ### 3.8 File layout
 
 ```text
@@ -593,6 +648,8 @@ tests/
   test_arbiter_service.py  test_lva_hook.py
   container/arbitration_probe.py   run inside the image by ./test-addon.sh
   container/playlist_probe.py      likewise: two-file announcement on the real player
+  container/talkback_probe.mjs     likewise: the real speaker bridge against a stand-in Protect
+  js/presence.test.mjs  js/playback.test.mjs   node --test tests/js/
 ```
 
 Pure modules use the standard library only, so the tests run on any machine
